@@ -602,3 +602,68 @@ def test_memory_layer(tmp_path: Path) -> None:
 def test_stale_must_exceed_refresh() -> None:
     with pytest.raises(ValueError):
         FileStore("x", lock_refresh_s=10, lock_stale_s=15)
+
+
+# Listing entries (#5) --------------------------------------------------------------------
+
+
+def test_entries_lists_every_entry(tmp_path: Path) -> None:
+    cache = Cache(tmp_path / "c", mode="record", failures="save")
+    cache.call(REQUEST, Counter(), label="greet", tags={"game": "g1"})
+    cache.call({"n": 2}, Counter(), variant="trial-2", attempt=1, tags={"game": "g2"})
+    with pytest.raises(BackendError):
+        cache.call({"n": 3}, failing)
+    folder = next(p for p in (tmp_path / "c").iterdir() if p.is_dir())
+    (folder / f"{folder.name}x.0000000000000000.tmp").write_text("")  # never listed
+
+    entries = list(Cache(tmp_path / "c", mode="replay").entries())
+    assert len(entries) == 2
+    g1 = next(e for e in entries if e.meta["tags"]["game"] == "g1")
+    assert (g1.label, g1.variant, g1.attempt, g1.request) == ("greet", None, 0, REQUEST)
+    assert g1.reply == {"echo": REQUEST} and not g1.is_error and g1.error is None
+    assert g1.entry_id == cache.entry_id(REQUEST, label="greet")
+    g2 = next(e for e in entries if e.meta["tags"]["game"] == "g2")
+    assert (g2.variant, g2.attempt) == ("trial-2", 1)
+
+    with_failures = list(cache.entries(failures=True))
+    [record] = [e for e in with_failures if e.failure_id]
+    assert record.is_error and record.reply is None and record.error is not None
+    assert record.error["httpStatus"] == 503 and record.request == {"n": 3}
+
+
+def test_entries_in_memory_and_before_recording(tmp_path: Path) -> None:
+    store = MemoryStore()
+    Cache(store, mode="record").call(REQUEST, Counter())
+    assert [e.request for e in Cache(store, mode="replay").entries()] == [REQUEST]
+    assert list(Cache(tmp_path / "none", mode="replay").entries()) == []
+
+
+def test_entries_read_text_only_when_used() -> None:
+    store = MemoryStore()
+    long_reply = "line 1\nline 2"
+    Cache(store, mode="record").call(REQUEST, lambda r: long_reply, tags={"t": "x"})
+    for name in [n for n in store.files() if n.endswith(".txt")]:
+        del store._files[name]
+    [entry] = Cache(store, mode="replay").entries()
+    assert entry.meta["tags"] == {"t": "x"}  # listing needs no text file
+    with pytest.raises(FormatError) as e:
+        _ = entry.reply
+    assert e.value.code == "blob-missing"
+
+
+def test_entries_check_files(tmp_path: Path) -> None:
+    cache = Cache(tmp_path / "c", mode="record")
+    cache.call(REQUEST, Counter())
+    [path] = [p for p in (tmp_path / "c").rglob("*.json") if p.name != "llmemo.json"]
+    other = "0" * 64
+    renamed = tmp_path / "c" / "000" / f"{other}.json"
+    renamed.parent.mkdir()
+    path.rename(renamed)
+    [entry] = cache.entries()
+    with pytest.raises(FormatError) as e:
+        _ = entry.key
+    assert e.value.code == "key-mismatch"
+    renamed.write_text(renamed.read_text().replace("Say hi.", "Say bye."))
+    with pytest.raises(FormatError) as e:
+        list(cache.entries())
+    assert e.value.code == "content-mismatch"

@@ -12,7 +12,7 @@ A backend is any `request -> Reply | JSON value` callable. Two are built in: Cla
 The format is specified in spec/format.md at the repository root.
 """
 
-from ._cache import Cache, CallInfo, Reply, Result, Usage, git_code_version
+from ._cache import Cache, CallInfo, Entry, Reply, Result, Usage, git_code_version
 from ._claude_cli import ClaudeCli
 from ._errors import (
     BackendError,
@@ -35,6 +35,7 @@ __all__ = [
     "CacheMiss",
     "CallInfo",
     "ClaudeCli",
+    "Entry",
     "FileStore",
     "FormatError",
     "Ledger",

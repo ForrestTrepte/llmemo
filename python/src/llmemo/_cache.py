@@ -4,25 +4,29 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import secrets
 import subprocess
 import sys
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import cached_property
 from typing import Any, Literal
 
 from ._entry import (
     DEFAULT_MAX_BLOB_BYTES,
     DEFAULT_MAX_ENTRY_BYTES,
     Built,
+    Stored,
     build_entry,
     check_key_matches,
     entry_id_of,
     logical_content,
+    logical_key,
     make_key,
     parse_entry,
 )
@@ -103,6 +107,71 @@ class Result:
     info: CallInfo = field(repr=False)
     error: dict[str, Any] | None = field(default=None, repr=False)
     """The stored error, only for a hit on an error entry (seen by on_entry_used)."""
+
+
+_ENTRY_NAME = re.compile(r"([0-9a-f]{64})(?:\.(\d{8}T\d{9}Z-[0-9a-f]{8})\.failure)?\.json")
+
+
+class Entry:
+    """One entry in a cache, as `Cache.entries()` lists it.
+
+    The entry file has been read and checked (spec §8 steps 2-5) when it's listed. `key`,
+    `reply`, and `error` read their text and vector files when first used, so listing
+    entries by their metadata reads no other files.
+    """
+
+    def __init__(
+        self, entry_id: str, stored: Stored, load: Callable[[str], bytes], failure_id: str | None
+    ) -> None:
+        self.entry_id = entry_id
+        self.meta: dict[str, Any] = stored.meta
+        self.is_error = stored.content_name == "error"
+        self.failure_id = failure_id
+        """For a failure record (spec §5.3), its failure ID. None for an entry."""
+        self._stored = stored
+        self._load = load
+
+    def __repr__(self) -> str:
+        kind = "failure record" if self.failure_id else "error entry" if self.is_error else "entry"
+        return f"<llmemo {kind} {self.entry_id[:12]}>"
+
+    @cached_property
+    def key(self) -> dict[str, Any]:
+        """The key envelope: `request`, `attempt`, and `label` and `variant` if given."""
+        key = logical_key(self._stored, self._load)
+        if entry_id_of(key) != self.entry_id:
+            raise FormatError("key-mismatch", "the stored key doesn't hash to its file name")
+        return key
+
+    @property
+    def request(self) -> Any:
+        return self.key["request"]
+
+    @property
+    def label(self) -> str | None:
+        return self.key.get("label")
+
+    @property
+    def variant(self) -> str | None:
+        return self.key.get("variant")
+
+    @property
+    def attempt(self) -> int:
+        attempt: int = self.key["attempt"]
+        return attempt
+
+    @cached_property
+    def reply(self) -> Any:
+        """The logical reply, as a hit returns it. None for an error entry."""
+        return None if self.is_error else logical_content(self._stored, self._load)
+
+    @cached_property
+    def error(self) -> dict[str, Any] | None:
+        """The stored error object (spec §5.3) of an error entry or failure record."""
+        if not self.is_error:
+            return None
+        error: dict[str, Any] = logical_content(self._stored, self._load)
+        return error
 
 
 def default_recorded_by() -> str:
@@ -338,6 +407,29 @@ class Cache:
         env = make_key(request, attempt=attempt, label=label, variant=variant)
         self._open()
         return self.store.exists(f"{entry_id_of(env)}.json")
+
+    def entries(self, *, failures: bool = False) -> Iterator[Entry]:
+        """Every entry in the cache, lazily, in file name order (#5). With `failures=True`,
+        failure records (spec §5.3) are included too.
+
+        Nothing is filtered here: there's no index, so check `meta`, `label`, and so on
+        yourself. A damaged entry file raises FormatError, as a lookup would. The stats
+        and hooks aren't affected.
+        """
+        self._open()
+        for name in self.store.names():
+            match = _ENTRY_NAME.fullmatch(name)
+            if match is None or (match[2] and not failures):
+                continue
+            data = self.store.read(name, self.max_entry_bytes)
+            if data is None:
+                continue  # removed meanwhile
+            try:
+                stored = parse_entry(data)
+            except FormatError as e:
+                e.add_note(f"llmemo file {name} in {self.store!r}")
+                raise
+            yield Entry(match[1], stored, self._load_blob, match[2])
 
     def entry_id(
         self,

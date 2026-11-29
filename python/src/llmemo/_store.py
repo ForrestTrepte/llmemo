@@ -16,6 +16,7 @@ import secrets
 import socket
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Protocol
 
@@ -48,6 +49,10 @@ class Store(Protocol):
         """A file's bytes, or None if it doesn't exist. Raises FormatError("too-large")."""
 
     def exists(self, name: str) -> bool: ...
+
+    def names(self) -> Iterator[str]:
+        """The name of every published file (entries, failure records, text, and vectors),
+        lazily and in sorted order. Not locks or temporary files."""
 
     def write_blob(self, name: str, data: bytes) -> None:
         """Publish a text or vector file. If it exists already, that's success."""
@@ -86,6 +91,11 @@ class MemoryStore:
 
     def exists(self, name: str) -> bool:
         return name in self._files
+
+    def names(self) -> Iterator[str]:
+        with self._mutex:
+            names = sorted(self._files)
+        yield from names
 
     def write_blob(self, name: str, data: bytes) -> None:
         with self._mutex:
@@ -208,6 +218,19 @@ class FileStore:
 
     def exists(self, name: str) -> bool:
         return (self._memory is not None and name in self._memory) or self.path(name).is_file()
+
+    def names(self) -> Iterator[str]:
+        """Lists the prefix folders one at a time, so nothing holds the whole cache (S9)."""
+        if not self.root.is_dir():
+            return
+        for folder in sorted(p for p in self.root.iterdir() if _prefix.fullmatch(p.name)):
+            with contextlib.suppress(FileNotFoundError):
+                names = sorted(
+                    p.name
+                    for p in folder.iterdir()
+                    if p.name.startswith(folder.name) and p.suffix not in (".tmp", ".lock")
+                )
+                yield from names
 
     def write_blob(self, name: str, data: bytes) -> None:
         path = self.path(name)
@@ -362,6 +385,7 @@ class FileStore:
         return removed
 
 
+_prefix = re.compile(r"[0-9a-f]{3}")
 _creating = re.compile(r"\.gitattributes|\.gitignore|llmemo\.json|llmemo\.[0-9a-f]{16}\.tmp")
 
 

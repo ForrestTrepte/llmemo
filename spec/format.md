@@ -521,6 +521,11 @@ Given a requested key envelope, a reader:
 8. Returns the logical reply and the metadata, or, for an error entry, raises the stored
    error.
 
+**Listing entries.** A reader may also list every entry: the files named
+`<64 hex>.json` (and, if asked, `<64 hex>.<failure id>.failure.json`) in the prefix
+folders, each read with steps 2–5. A listed entry's stored key must hash to its file
+name (`key-mismatch`), which is checked when the key is converted to its logical form.
+
 Errors that mean the cache itself is damaged are reported with one of these codes, so
 both packages and their tests agree:
 
