@@ -17,7 +17,8 @@
     "latencyMs": 812
   },
   "failureId": "20261120T221500123Z-1a2b3c4d",
-  "id": "5babf102bc76c2b17acd8bf223467724b9d9e313060a839e8cc379cc616ca222",
+  "entryId": "02decba98b2c266197c4e787f18e41d84b46c6bfe4de920ab8fd73c62d9a22cc",
+  "keyHash": "5babf102bc76c2b17acd8bf223467724b9d9e313060a839e8cc379cc616ca222",
   "expectedError": {
     "httpStatus": 503,
     "kind": "http",

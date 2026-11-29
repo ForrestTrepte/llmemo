@@ -1,4 +1,4 @@
-"""Reference implementation of the llmemo cache format (spec/format.md), version 1.
+"""Reference implementation of the llmemo cache format (spec/format.md).
 
 This module exists to generate and check the test vectors in spec/vectors/. It's written
 for clarity, not speed, and uses only the standard library. It is not the llmemo
@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 KEY_FORMAT = 1
-ENTRY_FORMAT = 1
+ENTRY_FORMAT = 2
 LAYOUT_FORMAT = 1
 LEDGER_FORMAT = 1
 
@@ -238,7 +238,8 @@ def check_key(env: object) -> None:
         raise FormatError("schema", "keyFormat")
 
 
-def entry_id(env: dict[str, Any]) -> str:
+def key_hash(env: dict[str, Any]) -> str:
+    """§3.2. Names the entry's file; never handed out."""
     return sha256_hex(canonical_bytes(env))
 
 
@@ -388,16 +389,24 @@ def init_cache(root: Path) -> None:
 def build_entry(
     env: dict[str, Any],
     meta: dict[str, Any],
+    entry_id: str,
     reply: object = None,
     error: dict[str, Any] | None = None,
+    previous_ids: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
-    """The stored entry object and the files it refers to."""
+    """The stored entry object and the files it refers to. A real writer picks entry_id
+    at random (§5.5); the vectors fix it so their bytes are reproducible."""
+    if not HEX64.fullmatch(entry_id):
+        raise ValueError("an entry ID is 64 lowercase hex digits")
     blobs: dict[str, bytes] = {}
     entry: dict[str, Any] = {
         "entryFormat": ENTRY_FORMAT,
+        "entryId": entry_id,
         "key": to_stored(env, blobs, False),
         "meta": meta,
     }
+    if previous_ids:
+        entry["previousEntryIds"] = list(previous_ids)
     if error is not None:
         check_error(error)
         entry["error"] = to_stored(error, blobs, False)
@@ -422,16 +431,18 @@ def write_entry(
     root: Path,
     env: dict[str, Any],
     meta: dict[str, Any],
+    entry_id: str,
     reply: object = None,
     error: dict[str, Any] | None = None,
     failure_id: str | None = None,
+    previous_ids: list[str] | None = None,
 ) -> Path:
-    entry, blobs = build_entry(env, meta, reply, error)
+    entry, blobs = build_entry(env, meta, entry_id, reply, error, previous_ids)
     for name, data in sorted(blobs.items()):
         path = root / name[:3] / name
         if not path.exists():
             publish(path, data)
-    eid = entry_id(env)
+    eid = key_hash(env)
     if failure_id is not None:
         if error is None or not FAILURE_ID.fullmatch(failure_id):
             raise ValueError("a failure record needs an error and a valid failure ID")
@@ -564,6 +575,8 @@ class ReadResult:
     reply: object
     error: dict[str, Any] | None
     meta: dict[str, Any]
+    entry_id: str
+    previous_ids: list[str]
 
 
 def read_entry_file(
@@ -582,9 +595,18 @@ def read_entry_file(
         raise FormatError("unsupported-format", f"entryFormat {entry['entryFormat']!r}")
     has_reply, has_error = "reply" in entry, "error" in entry
     content_name = "reply" if has_reply else "error"
-    expected = {"entryFormat", "key", "contentSha256", "meta", content_name}
-    if has_reply == has_error or set(entry) != expected:
+    expected = {"entryFormat", "entryId", "key", "contentSha256", "meta", content_name}
+    if has_reply == has_error or not expected <= set(entry) <= expected | {"previousEntryIds"}:
         raise FormatError("schema", f"entry members {sorted(entry)}")
+    if not isinstance(entry["entryId"], str) or not HEX64.fullmatch(entry["entryId"]):
+        raise FormatError("schema", "entryId")
+    previous = entry.get("previousEntryIds", None)
+    if "previousEntryIds" in entry and (
+        not isinstance(previous, list)
+        or not previous
+        or not all(isinstance(i, str) and HEX64.fullmatch(i) for i in previous)
+    ):
+        raise FormatError("schema", "previousEntryIds")
     if not isinstance(entry["contentSha256"], str) or not HEX64.fullmatch(entry["contentSha256"]):
         raise FormatError("schema", "contentSha256")
     check_meta(entry["meta"])
@@ -599,14 +621,14 @@ def read_entry_file(
     if requested is not None:
         if canonical_bytes(key) != canonical_bytes(requested):
             raise FormatError("key-mismatch", path.name)
-    elif not path.name.startswith(entry_id(key)):
+    elif not path.name.startswith(key_hash(key)):
         raise FormatError("key-mismatch", path.name)
     content = from_stored(entry[content_name], content_name, root, limits)
     if has_error:
         check_error(content)
         assert isinstance(content, dict)
-        return ReadResult(None, content, entry["meta"])
-    return ReadResult(content, None, entry["meta"])
+        return ReadResult(None, content, entry["meta"], entry["entryId"], previous or [])
+    return ReadResult(content, None, entry["meta"], entry["entryId"], previous or [])
 
 
 def read_entry(
@@ -617,7 +639,7 @@ def read_entry(
     if not root.exists():
         return None  # §7.1: a missing folder is an empty cache
     check_layout(root)
-    eid = entry_id(requested)
+    eid = key_hash(requested)
     path = root / eid[:3] / f"{eid}.json"
     if not path.is_file():
         return None

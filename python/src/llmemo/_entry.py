@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import secrets
 from dataclasses import dataclass
 from typing import Any
 
@@ -11,7 +12,8 @@ from ._json import MAX_SAFE_INTEGER, canonical_bytes, json_file_bytes, parse_jso
 from ._stored import HEX64, LoadBlob, Where, check_refs, from_stored, sha256_hex, to_stored
 
 KEY_FORMAT = 1
-ENTRY_FORMAT = 1
+ENTRY_FORMAT = 2
+LEGACY_ENTRY_FORMAT = 1  # read only by assign_ids (§5.5)
 LAYOUT_FORMAT = 1
 
 DEFAULT_MAX_ENTRY_BYTES = 1024 * 1024  # §8
@@ -54,8 +56,15 @@ def make_key(
     return env
 
 
-def entry_id_of(env: dict[str, Any]) -> str:
+def key_hash_of(env: dict[str, Any]) -> str:
+    """§3.2: names the entry's files. A fingerprint of the request, so it's never handed
+    out (K11)."""
     return sha256_hex(canonical_bytes(env))
+
+
+def new_entry_id() -> str:
+    """§5.5: a random ID that says nothing about the request (K11)."""
+    return secrets.token_hex(32)
 
 
 def _check_stored_key(env: object) -> None:
@@ -137,6 +146,7 @@ def check_error(error: object) -> None:
 class Built:
     """An entry ready to write: its file bytes, and the text and vector files it needs."""
 
+    key_hash: str
     entry_id: str
     data: bytes
     blobs: dict[str, bytes]
@@ -146,17 +156,27 @@ def build_entry(
     env: dict[str, Any],
     meta: dict[str, Any],
     *,
+    entry_id: str,
+    previous_ids: list[str] | None = None,
     reply: object = None,
     error: dict[str, Any] | None = None,
 ) -> Built:
-    """The bytes of an entry file (or failure record) and its blobs. One of reply or error."""
+    """The bytes of an entry file (or failure record) and its blobs. One of reply or error.
+
+    `entry_id` is normally `new_entry_id()`; the test vectors pass fixed ones (§5.5).
+    """
     check_meta(meta)
+    if not HEX64.fullmatch(entry_id):
+        raise ValueError(f"an entry ID is 64 lowercase hex digits, not {entry_id!r}")
     blobs: dict[str, bytes] = {}
     entry: dict[str, Any] = {
         "entryFormat": ENTRY_FORMAT,
+        "entryId": entry_id,
         "key": to_stored(env, "key", blobs),
         "meta": meta,
     }
+    if previous_ids:
+        entry["previousEntryIds"] = list(previous_ids)
     name: Where = "reply"
     if error is not None:
         check_error(error)
@@ -164,7 +184,7 @@ def build_entry(
     content = to_stored(error if error is not None else reply, name, blobs)
     entry[name] = content
     entry["contentSha256"] = sha256_hex(canonical_bytes(content))
-    return Built(entry_id_of(env), json_file_bytes(entry), blobs)
+    return Built(key_hash_of(env), entry_id, json_file_bytes(entry), blobs)
 
 
 @dataclass
@@ -175,24 +195,49 @@ class Stored:
     content_name: Where  # "reply" or "error"
     content: Any
     meta: dict[str, Any]
+    entry_id: str
+    previous_ids: list[str]
+    raw: dict[str, Any]  # the whole parsed file
 
 
-def parse_entry(data: bytes) -> Stored:
-    """§8 steps 3-5: parse an entry file and check its schema and content hash."""
+def parse_entry(data: bytes, *, legacy: bool = False) -> Stored:
+    """§8 steps 3-5: parse an entry file and check its schema and content hash.
+
+    With `legacy`, only an `entryFormat` 1 entry is accepted, and its entry ID is ""
+    (for assign_ids).
+    """
     entry = parse_json(data)
     if not isinstance(entry, dict):
         raise FormatError("schema", "entry isn't an object")
     if "entryFormat" not in entry:
         raise FormatError("schema", "no entryFormat")
     fmt = entry["entryFormat"]
-    if type(fmt) is not int or fmt != ENTRY_FORMAT:
-        raise FormatError("unsupported-format", f"entryFormat {fmt!r}")
+    want = LEGACY_ENTRY_FORMAT if legacy else ENTRY_FORMAT
+    if type(fmt) is not int or fmt != want:
+        hint = ""
+        if fmt == LEGACY_ENTRY_FORMAT:
+            hint = " (written by llmemo 0.2 or earlier; convert the cache with llmemo.assign_ids)"
+        raise FormatError("unsupported-format", f"entryFormat {fmt!r}{hint}")
     has_reply, has_error = "reply" in entry, "error" in entry
     if has_reply == has_error:
         raise FormatError("schema", "an entry needs exactly one of reply and error")
     name: Where = "reply" if has_reply else "error"
-    if entry.keys() != {"entryFormat", "key", "contentSha256", "meta", name}:
+    required = {"entryFormat", "key", "contentSha256", "meta", name}
+    if not legacy:
+        required.add("entryId")
+    optional = set() if legacy else {"previousEntryIds"}
+    if not required <= entry.keys() <= required | optional:
         raise FormatError("schema", f"entry members {sorted(entry)}")
+    entry_id = entry.get("entryId", "")
+    if not legacy and (not isinstance(entry_id, str) or not HEX64.fullmatch(entry_id)):
+        raise FormatError("schema", "entryId must be 64 lowercase hex digits")
+    previous = entry.get("previousEntryIds", [])
+    if "previousEntryIds" in entry and (
+        not isinstance(previous, list)
+        or not previous
+        or not all(isinstance(i, str) and HEX64.fullmatch(i) for i in previous)
+    ):
+        raise FormatError("schema", "previousEntryIds must be a non-empty array of entry IDs")
     digest = entry["contentSha256"]
     if not isinstance(digest, str) or not HEX64.fullmatch(digest):
         raise FormatError("schema", "contentSha256")
@@ -204,7 +249,7 @@ def parse_entry(data: bytes) -> Stored:
         raise FormatError(
             "content-mismatch", "the stored reply or error doesn't match contentSha256"
         )
-    return Stored(entry["key"], name, entry[name], entry["meta"])
+    return Stored(entry["key"], name, entry[name], entry["meta"], entry_id, previous, entry)
 
 
 def check_key_matches(stored: Stored, requested: dict[str, Any], load: LoadBlob) -> None:

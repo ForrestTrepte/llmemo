@@ -8,9 +8,10 @@
       "prompt": "Say hi."
     }
   },
-  "id": "501ab2e058a83f4cee1cabdf663d6845b25585e2c8fe6f8bb5e4826cec6c4e06",
+  "keyHash": "501ab2e058a83f4cee1cabdf663d6845b25585e2c8fe6f8bb5e4826cec6c4e06",
   "expectedReply": {
     "$llmemo.text": "x",
     "$$llmemo": "y"
-  }
+  },
+  "expectedEntryId": "c0f55698b7598131ebc6dcc171e09c95dc8e07dbdf0c3d8c33facd3f67d7435e"
 }

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Protocol
 
 from ._entry import FAILURE_ID, LAYOUT_FORMAT
-from ._errors import FormatError, LlmemoError
+from ._errors import FormatError, LlmemoError, file_error
 from ._json import json_file_bytes, parse_json
 
 log = logging.getLogger("llmemo")
@@ -86,7 +86,7 @@ class MemoryStore:
     def read(self, name: str, limit: int) -> bytes | None:
         data = self._files.get(name)
         if data is not None and len(data) > limit:
-            raise FormatError("too-large", f"{name} is over {limit} bytes")
+            raise file_error("too-large", f"a file is over {limit} bytes", name)
         return data
 
     def exists(self, name: str) -> bool:
@@ -206,7 +206,7 @@ class FileStore:
         if self._memory is not None and name in self._memory:
             data = self._memory[name]
             if len(data) > limit:
-                raise FormatError("too-large", f"{name} is over {limit} bytes")
+                raise file_error("too-large", f"a file is over {limit} bytes", name)
             return data
         try:
             data = _read_limited(self.path(name), limit)
@@ -328,7 +328,8 @@ class FileStore:
                 with contextlib.suppress(OSError):
                     os.link(tmp, path)
                 return False
-            log.warning("llmemo: took over an abandoned lock %s", path)
+            # The lock's name is a key hash, so only its folder is logged (K11).
+            log.warning("llmemo: took over an abandoned lock in %s", path.parent)
             return True
         finally:
             tmp.unlink(missing_ok=True)
@@ -346,7 +347,9 @@ class FileStore:
         if ours:
             path.unlink(missing_ok=True)
         else:
-            log.warning("llmemo: lost the lock %s while holding it; was it taken over?", path)
+            log.warning(
+                "llmemo: lost a lock in %s while holding it; was it taken over?", path.parent
+            )
 
     def _start_refresher(self) -> None:
         if self._refresher is None or not self._refresher.is_alive():
@@ -394,7 +397,7 @@ def _read_limited(path: Path, limit: int) -> bytes:
     with open(path, "rb") as f:
         data = f.read(limit + 1)
     if len(data) > limit:
-        raise FormatError("too-large", f"{path.name} is over {limit} bytes")
+        raise file_error("too-large", f"a file is over {limit} bytes", path.name)
     return data
 
 

@@ -183,8 +183,11 @@ def test_lost_race_is_marked_duplicate(tmp_path: Path) -> None:
         winner._finish(info, key, "winner", 0.0, replace=False)
         return Reply("loser", cost_usd=0.1)
 
-    Cache(FileStore(root), mode="record", ledger=ledger).call({}, backend)
-    assert [r.get("duplicate") for r in rows(ledger)] == [True]
+    result = Cache(FileStore(root), mode="record", ledger=ledger).call({}, backend)
+    [row] = rows(ledger)
+    assert row.get("duplicate") is True
+    assert row["entryId"] == result.entry_id  # the winner's entry, which exists (spec §5.5)
+    assert result.reply == "winner"
 
 
 def test_summarize_spending(tmp_path: Path) -> None:

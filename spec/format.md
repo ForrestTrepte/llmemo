@@ -1,6 +1,6 @@
-# llmemo cache format, version 1
+# llmemo cache format
 
-This is the language-neutral specification of llmemo's cache: how a key becomes an entry ID,
+This is the language-neutral specification of llmemo's cache: how a key becomes a key hash,
 what an entry file holds, and how files are laid out on disk (README requirement X1). A
 Python or TypeScript package must be implementable from this document and the
 [test vectors](vectors/README.md) alone. Requirement IDs (K1, S4, …) refer to the
@@ -12,8 +12,8 @@ Four versions are defined here, and each one changes independently (§9):
 
 | Version | Value | Where it's recorded | Changing it |
 |---|---|---|---|
-| `keyFormat` | `1` | Inside every key, so it's hashed (K7) | Changes every entry ID |
-| `entryFormat` | `1` | Top level of every entry file (E3) | Entries can be rewritten without changing their IDs |
+| `keyFormat` | `1` | Inside every key, so it's hashed (K7) | Changes every key hash |
+| `entryFormat` | `2` | Top level of every entry file (E3) | Entries can be rewritten without changing their key hashes or entry IDs |
 | `layoutFormat` | `1` | `llmemo.json` at the cache root | Changes where files go |
 | `ledgerFormat` | `1` | Every row of a spending ledger (§10) | Old readers refuse the new rows |
 
@@ -72,7 +72,7 @@ serialization, as UTF-8 bytes. For the values §1 allows, that means:
   itself in UTF-8.
 - `true`, `false`, and `null` are written as such.
 
-## 3. Keys and entry IDs
+## 3. Keys and key hashes
 
 ### 3.1 The key envelope
 
@@ -95,10 +95,11 @@ No other members are allowed. Everything else that should affect the hash goes i
 `request`. Values that must not affect the hash, such as timeouts, the CLI version, and
 tags, go in the entry's metadata (§5.4, K6). API keys go in neither.
 
-### 3.2 The entry ID
+### 3.2 The key hash
 
-The **entry ID** is the SHA-256 of the canonical JSON (§2) of the key envelope, written as
-64 lowercase hex digits (K1).
+The **key hash** is the SHA-256 of the canonical JSON (§2) of the key envelope, written as
+64 lowercase hex digits (K1). It names the entry's file (§7.1), so a lookup reads only
+that one file.
 
 Example: the envelope `{"keyFormat": 1, "attempt": 0, "request": {"model":
 "anthropic/claude-haiku-4.5", "prompt": "Say hi."}}` has the canonical form
@@ -107,10 +108,19 @@ Example: the envelope `{"keyFormat": 1, "attempt": 0, "request": {"model":
 {"attempt":0,"keyFormat":1,"request":{"model":"anthropic/claude-haiku-4.5","prompt":"Say hi."}}
 ```
 
-and its ID is given in [vectors/keys.json](vectors/keys.json) (case `minimal`).
+and its hash is given in [vectors/keys.json](vectors/keys.json) (case `minimal`).
 
-The ID covers the full text of every string. It doesn't depend on how the entry is
-stored (§4), so the rules for storing text and vectors can change without changing IDs.
+The hash covers the full text of every string. It doesn't depend on how the entry is
+stored (§4), so the rules for storing text and vectors can change without changing
+hashes.
+
+A key hash is a fingerprint of its request: anyone who can guess a request can hash the
+guess and compare. So it isn't the ID that llmemo hands out. That's the **entry ID**
+(§5.5), which says nothing about the request. An implementation must not put a key hash
+in anything it hands out (results, hooks, ledger rows, log lines, error messages); only
+file names in the cache, and APIs named for the key hash, show it. The same goes for the
+names of text files (§4.4), whose hash can confirm a guess about a private text. An error
+about a damaged file may name it in a separate field, but not in its message.
 
 ### 3.3 Designing a request (guidance)
 
@@ -179,7 +189,7 @@ more `$` before `llmemo` loses one `$`.
 ### 4.4 Stored text
 
 A string value is stored as text if, and only if, it contains a line feed (U+000A) or its
-UTF-8 encoding is longer than **512 bytes**. This rule is fixed for `entryFormat` 1 so
+UTF-8 encoding is longer than **512 bytes**. This rule is fixed for `entryFormat` 2 so
 that every writer produces the same bytes (S1). Readers must accept any string either
 inline or as a reference, whatever its length. Member names are never stored as text.
 
@@ -240,7 +250,9 @@ An entry file holds one object with these members, and no others:
 
 | Member | Required | Value |
 |---|---|---|
-| `entryFormat` | yes | `1` |
+| `entryFormat` | yes | `2` |
+| `entryId` | yes | The entry ID (§5.5): 64 lowercase hex digits |
+| `previousEntryIds` | no | A non-empty array of the entry IDs this entry had before it was refreshed or converted (§5.5), oldest first |
 | `key` | yes | The stored form (§4) of the key envelope (§3.1) |
 | `reply` | one of `reply` or `error` | The stored form of the backend's raw reply, any JSON value (E1) |
 | `error` | one of `reply` or `error` | The stored form of an error object (§5.3) |
@@ -261,7 +273,8 @@ reading the text and vector files, which are checked by their own names.
 ```json
 {
   "contentSha256": "…",
-  "entryFormat": 1,
+  "entryFormat": 2,
+  "entryId": "9b41…",
   "key": {
     "attempt": 0,
     "keyFormat": 1,
@@ -299,13 +312,13 @@ When no reply arrived (a network or HTTP error, a timeout, a subprocess that cra
 nothing is cached by default (E5). Two options exist:
 
 - A **failure record** saves the failure for diagnosis. It doesn't affect lookups. It's an
-  entry object with `error` in place of `reply`, stored at
-  `<prefix>/<entry id>.<failure id>.failure.json`. The failure ID is the UTC time in the
+  entry object with `error` in place of `reply`, and its own entry ID, stored at
+  `<prefix>/<key hash>.<failure id>.failure.json`. The failure ID is the UTC time in the
   compact form `YYYYMMDDTHHMMSSmmmZ` (e.g. `20261120T221500123Z`), a hyphen, and 8 random
   lowercase hex digits, so records from parallel writers don't collide. There may be any
-  number of failure records for one entry ID.
+  number of failure records for one key.
 - An **error entry** replays a failure on purpose (WordSpace's `.inject`). It's the same
-  object stored at the entry's normal path, `<prefix>/<entry id>.json`. A hit on an error
+  object stored at the entry's normal path, `<prefix>/<key hash>.json`. A hit on an error
   entry raises the stored error instead of calling the backend.
 
 The error object:
@@ -351,6 +364,36 @@ after the limit resets. When the backend reports them, `details` is an object wi
 Readers must ignore members of `meta` and `meta.usage` that they don't know, so new
 metadata can be added without a format change. Values in `meta` follow §1, and are never
 converted to references (§4).
+
+### 5.5 Entry IDs
+
+The **entry ID** identifies an entry outside the cache: in results, hooks, ledger rows
+(§10), log lines, and whatever callers copy from them. It's 64 lowercase hex digits chosen
+at random when the entry is written, from a cryptographically secure source (Python
+`secrets.token_hex(32)`; JavaScript `crypto.getRandomValues`). Unlike the key hash, it
+reveals nothing about the request, so it can appear in public places, such as a committed
+ledger, even when the cache is private.
+
+- **Recording** gives a new entry a new ID. Two caches that record the same request give
+  their entries different IDs.
+- **A lost race** (§7.2): the writer whose entry wasn't published uses the winner's ID,
+  which it reads from the winner's entry.
+- **Refresh** (§7.2) gives the replacement a new ID, and copies the old entry's
+  `entryId` to the end of its `previousEntryIds` (after the old entry's own
+  `previousEntryIds`), so anything that recorded an earlier ID can still find the entry.
+  If the old entry can't be read, its IDs are lost.
+- **Error entries and failure records** get an ID like any other entry.
+- **Finding an entry by ID** means reading entry files until one has that `entryId` or
+  has it in `previousEntryIds`. There's no index. An implementation may keep a local,
+  uncommitted one.
+
+The link between an ID and its request is stored only in the entry, so it's exactly as
+private as the cache. Label and variant (§3.1) are written to ledger rows as given, so
+they must not hold private values either.
+
+`entryFormat` 1 entries had no `entryId`. A reader rejects them (`unsupported-format`); a
+one-off conversion, outside this spec, rewrites them as format 2 with new IDs and their
+old IDs (the key hash, which format 1 used as the ID) in `previousEntryIds`.
 
 ## 6. Writing files
 
@@ -402,7 +445,7 @@ member. [tools/check_vectors.mjs](tools/check_vectors.mjs) has one.
   .gitattributes
   .gitignore
   3fa/
-    3fa…(64 hex).json                      entry
+    3fa…(64 hex).json                      entry, named by its key hash
     3fa…(64 hex).20261120T221500123Z-1a2b3c4d.failure.json   failure record
     3fa…(64 hex).txt                       stored text
     3fa…(64 hex).f64                       stored vector
@@ -410,9 +453,10 @@ member. [tools/check_vectors.mjs](tools/check_vectors.mjs) has one.
     3fa…(64 hex).9c1e5b7a20d4f386.tmp      temporary file (ignored by git)
 ```
 
-- Every file lives in the **prefix folder** named by the first 3 hex digits of its ID
-  (S2). There are at most 4,096 prefix folders, and no other folders.
-- Entries, text files, and vector files share the prefix folders. Their IDs come from
+- Every file lives in the **prefix folder** named by the first 3 hex digits of its name
+  (S2). Entries, failure records, and locks are named by the key hash (§3.2), text and
+  vector files by the hash of their content. There are at most 4,096 prefix folders, and no other folders.
+- Entries, text files, and vector files share the prefix folders. Their names come from
   different hashes, so they're told apart by extension.
 - File and folder names use only lowercase hex, `.`, `-`, and the letters in the fixed
   suffixes, so they behave the same on case-insensitive file systems.
@@ -465,12 +509,13 @@ POSIX they silently replace an existing file (S7).
 The order of writes is: text and vector files first, then the entry. If a text or vector
 file already exists, that's success, since it's named by its content. If an entry already
 exists when the link is attempted, another writer recorded the same key first. The first
-entry wins, the loser's reply is discarded, the loser returns the winner's entry, and a
-warning names the entry ID, because someone paid for a duplicate call (S5).
+entry wins, the loser's reply is discarded, the loser returns the winner's entry (and its
+entry ID, §5.5), and a warning names the winner's entry ID, because someone paid for a
+duplicate call (S5).
 
 **Refresh** (M3, S7) is the only way to replace an entry. While holding the entry's lock
-(§7.3), the writer writes a temporary file as above and then renames it over the entry,
-which replaces it atomically.
+(§7.3), the writer reads the old entry's IDs (§5.5), writes a temporary file as above,
+and then renames it over the entry, which replaces it atomically.
 
 ### 7.3 Locks
 
@@ -478,7 +523,7 @@ Locks keep parallel processes from paying for the same missing entry (S6). Withi
 process, an implementation should also keep a map of entries being recorded, so threads
 and coroutines wait on each other without touching the file system.
 
-- A lock is the file `<prefix>/<id>.lock`, created with create-if-absent (`O_CREAT |
+- A lock is the file `<prefix>/<key hash>.lock`, created with create-if-absent (`O_CREAT |
   O_EXCL`, or Node's `wx` flag). Its content is informational, e.g. a JSON object with
   the process ID, host name, and acquisition time. Readers must not depend on it.
 - **Recording a miss:** take the lock. Check again whether the entry exists, since
@@ -502,13 +547,14 @@ and coroutines wait on each other without touching the file system.
 
 Given a requested key envelope, a reader:
 
-1. Computes the entry ID (§3.2) and the path `<prefix>/<id>.json`. If there's no file,
-   it's a miss.
+1. Computes the key hash (§3.2) and the path `<prefix>/<key hash>.json`. If there's no
+   file, it's a miss.
 2. Checks the file's size before reading it. The default limit is **1 MiB**, and it
    should be configurable (`too-large`).
 3. Parses it (§6.2, `invalid-json`), and checks the values (§1, `invalid-value`).
-4. Checks `entryFormat` (`unsupported-format` if it isn't 1) and the schema of §5
-   (`schema`), including the reference syntax (§4.2, §4.3).
+4. Checks `entryFormat` (`unsupported-format` if it isn't 2) and the schema of §5
+   (`schema`), including `entryId` and `previousEntryIds` and the reference syntax (§4.2,
+   §4.3).
 5. Checks `contentSha256` against the stored `reply` or `error` (`content-mismatch`).
 6. Converts the stored key to its logical form and compares its canonical JSON with that
    of the requested key (`key-mismatch`). This catches edited keys, copied or renamed
@@ -518,8 +564,8 @@ Given a requested key envelope, a reader:
    checked for existence (`blob-missing`), size (`too-large`, default limit **16 MiB**),
    hash (`blob-mismatch`), and content (`blob-invalid`: invalid UTF-8, a lone surrogate,
    or a bad vector length or value).
-8. Returns the logical reply and the metadata, or, for an error entry, raises the stored
-   error.
+8. Returns the logical reply, the metadata, and the entry ID, or, for an error entry,
+   raises the stored error.
 
 **Listing entries.** A reader may also list every entry: the files named
 `<64 hex>.json` (and, if asked, `<64 hex>.<failure id>.failure.json`) in the prefix
@@ -564,6 +610,7 @@ each entry's stored key hashes to its file name.
   required member, a new kind of reference, or a change to the stored-text rule in §4.4
   (since that changes the bytes writers produce). Adding an optional `meta` member
   doesn't need a change. A reader must refuse an `entryFormat` it doesn't know.
+  Version 2 added `entryId` and `previousEntryIds` (§5.5); readers don't accept version 1.
 - **`layoutFormat`** changes when file names or folders change.
 - **`ledgerFormat`** changes when a ledger row gains a required member, or a member's
   meaning changes (§10). Adding an optional member or a new `kind` doesn't need a change.
@@ -625,7 +672,7 @@ not the reply was recorded: the money was spent either way. Its other members:
 
 | Member | Required | Value |
 |---|---|---|
-| `entryId` | yes | The entry ID (§3.2) of the call's key |
+| `entryId` | yes | The entry ID (§5.5) of the entry recorded, or of the winner's entry for a `duplicate`. If the reply couldn't be recorded, the ID it would have had |
 | `attempt` | yes | The key's `attempt` |
 | `costUsd` | yes | Non-negative number, as `meta.costUsd` |
 | `label` | no | The key's `label` |
@@ -634,6 +681,10 @@ not the reply was recorded: the money was spent either way. Its other members:
 | `billing` | no | As `meta.billing` |
 | `codeVersion` | no | As `meta.codeVersion` |
 | `duplicate` | no | `true` when another writer recorded the same entry first, so this call's reply was discarded (§7.2) |
+
+Rows written before `entryFormat` 2 hold the call's key hash as `entryId`, which is what
+format 1 used as the entry ID. A converted entry keeps it in `previousEntryIds` (§5.5),
+so those rows still find their entries.
 
 A **`key-total` row** is a snapshot of an API key's total spending as the provider reports
 it, so a report can show spending the call rows don't see (e.g. calls made outside

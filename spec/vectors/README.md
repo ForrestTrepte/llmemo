@@ -16,10 +16,10 @@ An array of valid keys. Each case has:
 - `input`: the parts a caller passes: `attempt`, `request`, and optionally `label` and
   `variant`.
 - `canonical`: the canonical JSON of the key envelope (§2, §3.1), as a string.
-- `sha256`: the entry ID (§3.2).
+- `sha256`: the key hash (§3.2).
 
 Test: build the envelope from `input`, and check that its canonical bytes equal
-`canonical` encoded as UTF-8 and that its ID equals `sha256`.
+`canonical` encoded as UTF-8 and that its hash equals `sha256`.
 
 ## invalid-keys.json
 
@@ -46,8 +46,10 @@ Each folder is one write case:
 
 - `case.json` holds `key` (the envelope parts), `meta`, and either `reply` or `error`.
   `failureId`, if present, means the case writes a failure record (§5.3) instead of an
-  entry. `id` is the entry ID. The expected logical result of reading the entry back is
-  `expectedReply` or `expectedError`.
+  entry. `entryId` is the entry ID the writer must use in place of a random one (§5.5),
+  and `previousEntryIds`, if present, are the IDs the entry had before (as after a
+  refresh). `keyHash` is the key hash (§3.2). The expected logical result of reading the
+  entry back is `expectedReply` or `expectedError`.
 - `cache/` is the complete cache a writer must produce, starting from nothing: the three
   files written when a cache is created (§7.1), plus the entry and its text and vector
   files.
@@ -62,19 +64,21 @@ Tests:
    tree must equal `cache/`: the same file names and identical bytes.
 2. **Read:** look up `key` in `cache/`. The result must equal `expectedReply` (or raise
    `expectedError`), and the metadata must equal `meta`. Compare values as JSON values,
-   e.g. by their canonical form. For a failure record, the lookup must miss, and reading
-   the failure record file directly must give `expectedError`.
+   e.g. by their canonical form. The entry ID read must equal `entryId`, and the previous
+   IDs `previousEntryIds` (none if absent). For a failure record, the lookup must miss,
+   and reading the failure record file directly must give `expectedError`.
 
 ## read-ok/
 
 Caches that a reader must accept even though a writer wouldn't produce them, such as
 CRLF line endings, other layouts, or text stored inline that a writer would have moved to
-a file (§6.2, §4.4). Each `case.json` has `key`, `id`, and `expectedReply`. Look up `key`
-in `cache/` and compare the result with `expectedReply`.
+a file (§6.2, §4.4). Each `case.json` has `key`, `keyHash`, `expectedReply`, and
+`expectedEntryId`. Look up `key` in `cache/` and compare the result with `expectedReply`,
+and its entry ID with `expectedEntryId`.
 
 ## read-errors/
 
-Damaged caches. Each `case.json` has `key`, `id`, `expectedErrorCode` (one of the codes
+Damaged caches. Each `case.json` has `key`, `keyHash`, `expectedErrorCode` (one of the codes
 in §8), and sometimes `limits`, with `entryBytes` and `blobBytes` to set in place of the
 default size limits. Looking up `key` in `cache/` must fail with exactly that code.
 

@@ -1,0 +1,21 @@
+{
+  "contentSha256": "e71bcaa3de3d2df18e38a901cbe9dab87f6ea78402f099e5bb036965f90545d4",
+  "entryFormat": 2,
+  "entryId": "af4a98841161284ff9873fdf010f679c512e5b013b8b3668678f04543e07c8b5",
+  "key": {
+    "attempt": 0,
+    "keyFormat": 1,
+    "label": "greeting",
+    "request": {
+      "prompt": "Say hi."
+    }
+  },
+  "meta": {
+    "recordedAt": "2026-11-20T22:15:00.000Z"
+  },
+  "previousEntryIds": [
+    "70da2d0dc3e57fef48bafaac669bd0f00d3750cb367de353e517c3e1efe79d9b",
+    "fea4135adb8363a94d59ff6210cd1999356e3d8866ca4f26ce61f942cccfe8d3"
+  ],
+  "reply": "Hello!"
+}

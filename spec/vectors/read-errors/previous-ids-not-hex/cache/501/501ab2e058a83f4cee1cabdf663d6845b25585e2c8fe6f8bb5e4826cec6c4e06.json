@@ -1,0 +1,20 @@
+{
+  "contentSha256": "2ac15ff55332d35a568dfd460abe670f9413730dda88e5a32daf93aae05475c8",
+  "entryFormat": 2,
+  "entryId": "a73252c9c588ca932dc36d32e501a6ed392f0d65b07feeef3855053845fd8cc3",
+  "key": {
+    "attempt": 0,
+    "keyFormat": 1,
+    "request": {
+      "model": "anthropic/claude-haiku-4.5",
+      "prompt": "Say hi."
+    }
+  },
+  "meta": {
+    "recordedAt": "2026-11-20T22:15:00.000Z"
+  },
+  "previousEntryIds": [
+    "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  "reply": "Hi!"
+}

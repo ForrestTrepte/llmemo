@@ -1,6 +1,7 @@
 {
   "contentSha256": "508ad678d0e936cf129e4aa6721fd6a82d72bff9d42e4f979333c4ae16e8910d",
-  "entryFormat": 1,
+  "entryFormat": 2,
+  "entryId": "c76e574f860b7b81beaaea6dea07fdf741ade81ca4cb2eaf3813c743f0c477c0",
   "error": {
     "exitCode": 1,
     "httpStatus": 404,
@@ -22,5 +23,8 @@
     "latencyMs": 1479,
     "recordedAt": "2026-11-21T06:21:36.591Z",
     "recordedBy": "llmemo-tests"
-  }
+  },
+  "previousEntryIds": [
+    "aed32a5db0f3ea2c6dd4bdb9f9cf4f8fbd39e561e97eeb3da7a414cb616963ff"
+  ]
 }

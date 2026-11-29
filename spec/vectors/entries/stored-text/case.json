@@ -20,7 +20,8 @@
   "meta": {
     "recordedAt": "2026-11-20T22:15:00.000Z"
   },
-  "id": "f5232c3c0f40f898fe6ad6202674a922ae7e8add45740a8cf6123a65078a679e",
+  "entryId": "f566d220e319beec5d9bb3fcfd69862ecdefa5610eab98b6f92c4cfccafb77ab",
+  "keyHash": "f5232c3c0f40f898fe6ad6202674a922ae7e8add45740a8cf6123a65078a679e",
   "expectedReply": {
     "echo": "You are the clue-giver in a game of Concept.\nPlace icons on the board to suggest the prompt.\nNever write words or letters.\n",
     "inline-512-bytes": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",

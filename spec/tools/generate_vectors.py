@@ -47,6 +47,11 @@ def env_from(inp: dict[str, Any]) -> dict[str, Any]:
     return ref.make_key(inp["request"], inp["attempt"], inp.get("label"), inp.get("variant"))
 
 
+def fixed_entry_id(name: str) -> str:
+    """A reproducible stand-in for the random entry ID a writer picks (§5.5)."""
+    return ref.sha256_hex(f"llmemo test entry {name}".encode())
+
+
 def mark_vectors(v: object) -> object:
     """Turn the case-file notation {"$test.vector": {...}} into ref.Vector."""
     if isinstance(v, dict):
@@ -562,6 +567,15 @@ ENTRY_CASES: list[dict[str, Any]] = [
         "meta": {"recordedAt": "2026-11-20T22:15:00.123Z", "latencyMs": 812},
         "failureId": "20261120T221500123Z-1a2b3c4d",
     },
+    {
+        "name": "refreshed",
+        "description": "An entry that replaced two earlier ones by refresh (§5.5). previousEntryIds "
+        "lists their IDs, oldest first.",
+        "key": {"attempt": 0, "label": "greeting", "request": {"prompt": "Say hi."}},
+        "reply": "Hello!",
+        "meta": MIN_META,
+        "previousEntryIds": [fixed_entry_id("refreshed-1"), fixed_entry_id("refreshed-2")],
+    },
 ]
 
 
@@ -573,28 +587,35 @@ def tree_files(root: Path) -> dict[str, bytes]:
     }
 
 
+def write_case(root: Path, case: dict[str, Any]) -> None:
+    ref.write_entry(
+        root,
+        env_from(case["key"]),
+        case["meta"],
+        fixed_entry_id(case["name"]),
+        reply=mark_vectors(case.get("reply")),
+        error=case.get("error"),
+        failure_id=case.get("failureId"),
+        previous_ids=case.get("previousEntryIds"),
+    )
+
+
 def gen_entries() -> None:
     for case in ENTRY_CASES:
         out = VECTORS / "entries" / case["name"]
         cache = out / "cache"
         ref.init_cache(cache)
         env = env_from(case["key"])
-        reply = mark_vectors(case.get("reply"))
-        ref.write_entry(
-            cache,
-            env,
-            case["meta"],
-            reply=reply,
-            error=case.get("error"),
-            failure_id=case.get("failureId"),
-        )
+        write_case(cache, case)
 
         result = ref.read_entry(cache, env)
         record = dict(case)
-        record["id"] = ref.entry_id(env)
+        record["entryId"] = fixed_entry_id(case["name"])
+        record["keyHash"] = ref.key_hash(env)
         if "failureId" in case:
             assert result is None  # a failure record isn't a hit
-            path = cache / record["id"][:3] / f"{record['id']}.{case['failureId']}.failure.json"
+            h = record["keyHash"]
+            path = cache / h[:3] / f"{h}.{case['failureId']}.failure.json"
             result = ref.read_entry_file(cache, path, env, ref.Limits())
             record["expectedError"] = result.error
         else:
@@ -604,6 +625,8 @@ def gen_entries() -> None:
             else:
                 record["expectedReply"] = result.reply
         assert result.meta == case["meta"]
+        assert result.entry_id == record["entryId"]
+        assert result.previous_ids == case.get("previousEntryIds", [])
         write_text(out / "case.json", dump(record))
 
 
@@ -633,7 +656,8 @@ class ReadCase:
         # every byte (the CRLF case depends on it).
         (self.cache / "llmemo.json").write_bytes(ref.json_file_bytes({"layoutFormat": 1}))
         self.env = env_from(key)
-        self.id = ref.entry_id(self.env)
+        self.id = ref.key_hash(self.env)
+        self.entry_id = fixed_entry_id(name)
         self.limits: dict[str, int] = {}
 
     @property
@@ -658,7 +682,7 @@ class ReadCase:
 
     def good_entry(self, reply: object = "Hi!", meta: dict[str, Any] = MIN_META) -> dict[str, Any]:
         """A valid stored entry for this case's key, with its files written."""
-        entry, blobs = ref.build_entry(self.env, meta, reply=reply)
+        entry, blobs = ref.build_entry(self.env, meta, self.entry_id, reply=reply)
         for name, data in blobs.items():
             self.put(name, data)
         return entry
@@ -672,7 +696,7 @@ class ReadCase:
             "name": self.name,
             "description": self.description,
             "key": self.key,
-            "id": self.id,
+            "keyHash": self.id,
         }
         if self.limits:
             record["limits"] = self.limits
@@ -687,7 +711,9 @@ class ReadCase:
             assert "error" not in expect, f"{self.name}: expected {expect['error']}"
             assert result is not None, f"{self.name}: miss"
             assert ref.canonical(result.reply) == ref.canonical(expect["reply"]), self.name
+            assert result.entry_id == self.entry_id, self.name
             record["expectedReply"] = expect["reply"]
+            record["expectedEntryId"] = self.entry_id
         write_text(self.dir / "case.json", dump(record))
 
 
@@ -853,9 +879,40 @@ def gen_read_errors() -> None:
         edit(entry)
         c.put_entry(stored_json(entry, content) if content in entry else entry)
 
-    c = case("entry-format-2", "An entryFormat this reader doesn't know.", "unsupported-format")
-    edited(c, lambda e: e.update(entryFormat=2))
+    c = case("entry-format-3", "An entryFormat this reader doesn't know.", "unsupported-format")
+    edited(c, lambda e: e.update(entryFormat=3))
     done(c)
+
+    c = case(
+        "entry-format-1",
+        "A valid entryFormat 1 entry, which has no entryId. Readers refuse it; it has to be "
+        "converted first (§5.5).",
+        "unsupported-format",
+    )
+    edited(c, lambda e: (e.update(entryFormat=1), e.pop("entryId")))
+    done(c)
+
+    c = case("no-entry-id", "No entryId member.", "schema")
+    edited(c, lambda e: e.pop("entryId"))
+    done(c)
+
+    for name, value, description in [
+        ("entry-id-uppercase", "A" * 64, "entryId must be lowercase hex."),
+        ("entry-id-short", "abc", "entryId must be 64 hex digits."),
+        ("entry-id-number", 7, "entryId must be a string."),
+    ]:
+        c = case(name, description, "schema")
+        edited(c, lambda e, v=value: e.update(entryId=v))
+        done(c)
+
+    for name, value, description in [
+        ("previous-ids-empty", [], "previousEntryIds is absent when there are none, never []."),
+        ("previous-ids-not-hex", ["x" * 64], "Each previous entry ID is 64 lowercase hex digits."),
+        ("previous-ids-not-array", "0" * 64, "previousEntryIds must be an array."),
+    ]:
+        c = case(name, description, "schema")
+        edited(c, lambda e, v=value: e.update(previousEntryIds=v))
+        done(c)
 
     c = case("no-entry-format", "No entryFormat member.", "schema")
     edited(c, lambda e: e.pop("entryFormat"))
@@ -962,7 +1019,7 @@ def gen_read_errors() -> None:
 
     c = case("file-renamed", "The file holds a valid entry for a different key.", "key-mismatch")
     other = ref.make_key({"model": "anthropic/claude-haiku-4.5", "prompt": "Say bye."})
-    entry, _ = ref.build_entry(other, MIN_META, reply="Bye!")
+    entry, _ = ref.build_entry(other, MIN_META, c.entry_id, reply="Bye!")
     c.put_entry(entry)
     done(c)
 
@@ -1212,14 +1269,7 @@ def main() -> None:
         for case in ENTRY_CASES:
             root = Path(tmp) / case["name"]
             ref.init_cache(root)
-            ref.write_entry(
-                root,
-                env_from(case["key"]),
-                case["meta"],
-                reply=mark_vectors(case.get("reply")),
-                error=case.get("error"),
-                failure_id=case.get("failureId"),
-            )
+            write_case(root, case)
             assert tree_files(root) == tree_files(VECTORS / "entries" / case["name"] / "cache"), (
                 case["name"]
             )

@@ -19,7 +19,8 @@
     "recordedAt": "2026-11-20T22:17:00.500Z",
     "latencyMs": 120000
   },
-  "id": "077255615956158ab5c9fcc46c5102609a60f7e44004bb59a76a28b0697c3167",
+  "entryId": "1f86395bc011eface2411db7f84ab3019934ec71c42fe622c8c80bac845d9702",
+  "keyHash": "077255615956158ab5c9fcc46c5102609a60f7e44004bb59a76a28b0697c3167",
   "expectedError": {
     "details": {
       "timeoutS": 120

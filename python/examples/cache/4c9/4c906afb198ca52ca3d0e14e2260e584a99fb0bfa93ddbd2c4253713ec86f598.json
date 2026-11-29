@@ -1,6 +1,7 @@
 {
   "contentSha256": "b8eb7b57df4c0c53891a3cade972e7bae96997db415936ea4ec1c9a1cb526b70",
-  "entryFormat": 1,
+  "entryFormat": 2,
+  "entryId": "b6b2b31ee7a8f160e274655167215241116509bcd607edb7b84ea3bd2489ac5a",
   "key": {
     "attempt": 0,
     "keyFormat": 1,
@@ -43,6 +44,9 @@
       "reasoningTokens": 79
     }
   },
+  "previousEntryIds": [
+    "4c906afb198ca52ca3d0e14e2260e584a99fb0bfa93ddbd2c4253713ec86f598"
+  ],
   "reply": {
     "api_error_status": null,
     "is_error": false,

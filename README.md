@@ -141,10 +141,11 @@ last commit that has it), and `[T]`, `[WS]`, and `[SC]` stand for Threshold, Wor
 
 ### Keys
 
-- **K1. Stable hash.** The entry ID is the SHA-256 of the key's canonical JSON, as
-  lowercase hex. Python and TypeScript must produce identical bytes, so canonicalization
-  follows RFC 8785 ([spec/format.md](spec/format.md) §2). It never uses Python's `hash()`,
-  `repr`/`str` of objects, or pickle. `[CE 1] [T]`
+- **K1. Stable hash.** The key hash is the SHA-256 of the key's canonical JSON, as
+  lowercase hex, and names the entry's file. Python and TypeScript must produce identical
+  bytes, so canonicalization follows RFC 8785 ([spec/format.md](spec/format.md) §2). It
+  never uses Python's `hash()`, `repr`/`str` of objects, or pickle. The key hash isn't
+  the ID llmemo hands out (K11). `[CE 1] [T]`
 - **K2. The caller defines the key.** The caller passes the key as plain JSON data:
   backend, exact model ID (not an alias), system prompt, messages, tools, every setting,
   and the output schema. llmemo doesn't guess at fields. `[CE 2] [T]`
@@ -170,6 +171,11 @@ last commit that has it), and `[T]`, `[WS]`, and `[SC]` stand for Threshold, Wor
 - **K10. Every read checks the key.** Each entry stores its full key. On read, the
   stored key is compared with the requested one, which catches hash collisions and
   edited files. `[T]`
+- **K11. Entry IDs say nothing about the request.** Each entry has a random ID, assigned
+  when it's recorded and stored in the entry. Results, hooks, ledger rows, logs, and
+  error messages use it. They never show the key hash, or the hash of a stored text, since
+  either is a fingerprint: a published one lets anyone confirm a guess about a private
+  request ([spec/format.md](spec/format.md) §5.5). `[user]`
 
 ### Entries
 
@@ -262,8 +268,8 @@ last commit that has it), and `[T]`, `[WS]`, and `[SC]` stand for Threshold, Wor
 There is no default mode. The caller must choose one. `[user]`
 
 - **M1. Read-write:** a miss calls the backend and records the result. `[CE 15] [T]`
-- **M2. Cache-only (replay):** a miss raises an error that names the label, variant,
-  attempt, and hash, and says how to record the entry. CI and tests use this mode. `[CE 16] [T]`
+- **M2. Cache-only (replay):** a miss raises an error that names the label, variant, and
+  attempt (not the key hash, K11), and says how to record the entry. CI and tests use this mode. `[CE 16] [T]`
 - **M3. Refresh** selected entries, chosen by label, tag, or hash, by calling again and
   replacing them. `[CE 17] [T] [WS]`
 - ~~**M4. Dry run:** count misses and estimate their cost without calling.~~ `[CE 18]`
@@ -498,6 +504,9 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-29 | Issues #5–#8 all go into 0.3.0, one commit each | ConceptExpansion, the only user, asked for them and upgrades at once |
 | 2026-11-29 | `log_calls="misses"` prints only calls that reached the backend (#6). `True` means `"all"` | A replayed run prints hundreds of hit lines that bury the few that cost money or failed |
 | 2026-11-29 | `Cache.entries()` yields every entry as an `Entry`, checked as a lookup checks it, with no filters (#5). Key, reply, and error load their text files when first used. Each `Store` has `names()` | With no index, filters in llmemo would be the same checks callers write. Lazy loading keeps listing by metadata cheap |
+| 2026-11-29 | Entry IDs become random 64-hex IDs stored in the entry (`entryFormat` 2, #7). The SHA-256 of the key is the **key hash**, used only for file names and lookups | A key hash is a fingerprint of its request, so a published one (e.g. in the committed ledger) lets anyone confirm a guess about a private request. 64 hex keeps the ledger format unchanged |
+| 2026-11-29 | No key hash or text-file hash appears in results, hooks, ledgers, logs, or error messages. `CacheMiss` names label, variant, and attempt only, a failure with no entry is logged without an ID, and a damaged file is named only in `FormatError.file` | Logs and CI output are often public. If misses become hard to identify, find another way then |
+| 2026-11-29 | Readers accept only `entryFormat` 2. `assign_ids()` converts a format 1 cache, keeping each old ID in `previousEntryIds`, and is deprecated from the start (removed in 0.4.0). `Cache.entry_id()` is renamed `key_hash()` with no alias, and `CallInfo.entry_id` is `CallInfo.key_hash` | Only ConceptExpansion has format 1 caches, and it converts once. One entry schema keeps readers and `find()` simple, and old ledger rows still resolve |
 
 ## Open questions
 
@@ -506,19 +515,15 @@ None right now.
 ## Next steps
 
 0. **Finish 0.3.0 on the `release-0.3.0` branch**, one reviewed commit per issue (see
-   CLAUDE.md). #6 (`log_calls="misses"`) and #5 (`Cache.entries()`) are done. Still to
-   do, in this order:
-   1. #7 random entry IDs: `entryFormat` 2 with `entryId` and `previousEntryIds`,
-      `Cache.find`, `Cache.key_hash` (replacing `entry_id`, no alias), and
-      `assign_ids()`, deprecated at once and removed in 0.4.0. Key hashes never appear in
-      results, hooks, ledgers, logs, or error messages. Spec §3, §5, §8, §9, §10 and the
-      vectors change with it, and K1 (`[CE 1]`) and M2 (`[CE 16]`) are reworded. Convert
-      `python/tests/cache` and `python/examples/cache` with `assign_ids` in the same commit.
-   2. #8 `ClaudeCli.usage()` / `record_usage()` and the `subscription-usage` ledger row.
+   CLAUDE.md). #6 (`log_calls="misses"`), #5 (`Cache.entries()`), and #7 (random entry
+   IDs, `entryFormat` 2) are done. Still to do, in this order:
+   1. #8 `ClaudeCli.usage()` / `record_usage()` and the `subscription-usage` ledger row.
       Keep every member of `rate_limit_info` as reported (the CLI also sends
       `overageStatus` and `overageDisabledReason`).
-   3. Release 0.3.0 (see Releasing), and tell ConceptExpansion to run `assign_ids` on its
-      caches.
+   2. Release 0.3.0 (see Releasing), and tell ConceptExpansion what changes for it: run
+      `assign_ids` once on each cache, `entry_id()` is now `key_hash()`, `CallInfo.entry_id`
+      is `CallInfo.key_hash`, `CacheMiss` no longer has `entry_id`, and K1 (`[CE 1]`) and
+      M2 (`[CE 16]`) are reworded.
 1. **Tell ConceptExpansion** what 0.2.0 changes for it. Don't edit that repo unless the
    owner asks:
    - Upgrade by running the install command in [Using llmemo](#using-llmemo) (`@v0.2.0`).

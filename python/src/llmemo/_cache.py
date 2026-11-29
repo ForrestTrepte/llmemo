@@ -24,13 +24,14 @@ from ._entry import (
     Stored,
     build_entry,
     check_key_matches,
-    entry_id_of,
+    key_hash_of,
     logical_content,
     logical_key,
     make_key,
+    new_entry_id,
     parse_entry,
 )
-from ._errors import BackendError, CacheMiss, FormatError, ReplayedError
+from ._errors import BackendError, CacheMiss, FormatError, ReplayedError, file_error
 from ._ledger import Ledger
 from ._stats import SpendLimit, Stats
 from ._store import FileStore, Store, log
@@ -85,7 +86,9 @@ class Reply:
 class CallInfo:
     """Identifies a call, for refresh selection (M3) and hooks (A5)."""
 
-    entry_id: str
+    key_hash: str
+    """The SHA-256 of the key (K1). It's a fingerprint of the request, so don't publish it
+    for a private cache (K11). Results, ledgers, and logs use the entry ID instead."""
     request: Any
     label: str | None
     variant: str | None
@@ -103,6 +106,7 @@ class Result:
     reply: Any
     cached: bool
     entry_id: str
+    """The entry's random ID (K11, spec §5.5). It says nothing about the request."""
     meta: dict[str, Any]
     info: CallInfo = field(repr=False)
     error: dict[str, Any] | None = field(default=None, repr=False)
@@ -121,9 +125,14 @@ class Entry:
     """
 
     def __init__(
-        self, entry_id: str, stored: Stored, load: Callable[[str], bytes], failure_id: str | None
+        self, key_hash: str, stored: Stored, load: Callable[[str], bytes], failure_id: str | None
     ) -> None:
-        self.entry_id = entry_id
+        self.entry_id = stored.entry_id
+        """The entry's random ID (K11, spec §5.5)."""
+        self.previous_entry_ids: list[str] = stored.previous_ids
+        """IDs the entry had before it was refreshed or converted, oldest first."""
+        self.key_hash = key_hash
+        """The SHA-256 of the key, which names the entry's file. Don't publish it (K11)."""
         self.meta: dict[str, Any] = stored.meta
         self.is_error = stored.content_name == "error"
         self.failure_id = failure_id
@@ -139,7 +148,7 @@ class Entry:
     def key(self) -> dict[str, Any]:
         """The key envelope: `request`, `attempt`, and `label` and `variant` if given."""
         key = logical_key(self._stored, self._load)
-        if entry_id_of(key) != self.entry_id:
+        if key_hash_of(key) != self.key_hash:
             raise FormatError("key-mismatch", "the stored key doesn't hash to its file name")
         return key
 
@@ -231,7 +240,7 @@ class Cache:
     - `spend_limit`: a number of US dollars, or a SpendLimit shared between caches (M6).
     - `tags`: added to the tags of every call this cache records.
     - `before_record`, `after_record`, `on_entry_used`: hooks (A5). `on_entry_used` sees
-      every entry a call returns, hit or recorded, so it can collect hashes for pruning.
+      every entry a call returns, hit or recorded, so it can collect entry IDs for pruning.
     - `ledger`: a Ledger that gets one row per backend call that reports a cost (M7).
     - `log_calls`: `"all"` (or True) prints one line per call to stderr, hits included;
       `"misses"` prints only calls that reached the backend (`recorded` and `failed`),
@@ -326,12 +335,12 @@ class Cache:
             refresh = self._wants_refresh(info)
             if not refresh and (hit := self._hit(info, key)) is not None:
                 return hit
-            waiting = self._claim(info.entry_id)
+            waiting = self._claim(info.key_hash)
             if waiting is not None:
                 waiting.result()  # another thread is recording it; look again when it's done
                 continue
             try:
-                while not self.store.try_lock(info.entry_id):
+                while not self.store.try_lock(info.key_hash):
                     if not refresh and (hit := self._hit(info, key)) is not None:
                         return hit
                     time.sleep(self._poll_s())
@@ -347,9 +356,9 @@ class Cache:
                         raise
                     return self._finish(info, key, out, started, replace=refresh)
                 finally:
-                    self.store.unlock(info.entry_id)
+                    self.store.unlock(info.key_hash)
             finally:
-                self._release(info.entry_id)
+                self._release(info.key_hash)
 
     async def acall(
         self,
@@ -369,12 +378,12 @@ class Cache:
             refresh = self._wants_refresh(info)
             if not refresh and (hit := self._hit(info, key)) is not None:
                 return hit
-            waiting = self._claim(info.entry_id)
+            waiting = self._claim(info.key_hash)
             if waiting is not None:
                 await asyncio.wrap_future(waiting)
                 continue
             try:
-                while not self.store.try_lock(info.entry_id):
+                while not self.store.try_lock(info.key_hash):
                     if not refresh and (hit := self._hit(info, key)) is not None:
                         return hit
                     await asyncio.sleep(self._poll_s())
@@ -390,9 +399,9 @@ class Cache:
                         raise
                     return self._finish(info, key, out, started, replace=refresh)
                 finally:
-                    self.store.unlock(info.entry_id)
+                    self.store.unlock(info.key_hash)
             finally:
-                self._release(info.entry_id)
+                self._release(info.key_hash)
 
     def contains(
         self,
@@ -406,7 +415,7 @@ class Cache:
         or changing the stats (A9)."""
         env = make_key(request, attempt=attempt, label=label, variant=variant)
         self._open()
-        return self.store.exists(f"{entry_id_of(env)}.json")
+        return self.store.exists(f"{key_hash_of(env)}.json")
 
     def entries(self, *, failures: bool = False) -> Iterator[Entry]:
         """Every entry in the cache, lazily, in file name order (#5). With `failures=True`,
@@ -427,11 +436,22 @@ class Cache:
             try:
                 stored = parse_entry(data)
             except FormatError as e:
-                e.add_note(f"llmemo file {name} in {self.store!r}")
+                # The file name is the key hash, so it goes in an attribute, not the message.
+                e.file = name
+                e.add_note(f"llmemo: a damaged file in folder {name[:3]} of {self.store!r}")
                 raise
             yield Entry(match[1], stored, self._load_blob, match[2])
 
-    def entry_id(
+    def find(self, entry_id: str) -> Entry | None:
+        """The entry (or failure record) with this entry ID, now or before a refresh or
+        conversion (spec §5.5). None if there isn't one. There's no index, so this reads
+        entry files until it finds it."""
+        for entry in self.entries(failures=True):
+            if entry.entry_id == entry_id or entry_id in entry.previous_entry_ids:
+                return entry
+        return None
+
+    def key_hash(
         self,
         request: object,
         *,
@@ -439,8 +459,9 @@ class Cache:
         variant: str | None = None,
         attempt: int = 0,
     ) -> str:
-        """The entry ID (SHA-256 hex) for a key (K1)."""
-        return entry_id_of(make_key(request, attempt=attempt, label=label, variant=variant))
+        """The key hash (SHA-256 hex) of a key (K1), which names its file. It's a
+        fingerprint of the request, so don't publish it for a private cache (K11)."""
+        return key_hash_of(make_key(request, attempt=attempt, label=label, variant=variant))
 
     # Steps ------------------------------------------------------------------------------
 
@@ -459,7 +480,7 @@ class Cache:
             if type(name) is not str or type(value) is not str:
                 raise TypeError(f"tags must map strings to strings, not {name!r}: {value!r}")
         self._open()
-        info = CallInfo(entry_id_of(key), request, label, variant, key["attempt"], merged, extra)
+        info = CallInfo(key_hash_of(key), request, label, variant, key["attempt"], merged, extra)
         return info, key
 
     def _open(self) -> None:
@@ -477,7 +498,7 @@ class Cache:
         if self.refresh is None or self.mode != "record":
             return False
         with self._mutex:
-            if info.entry_id in self._refreshed:
+            if info.key_hash in self._refreshed:
                 return False
         return self.refresh(info)
 
@@ -497,41 +518,39 @@ class Cache:
     def _load_blob(self, name: str) -> bytes:
         data = self.store.read(name, self.max_blob_bytes)
         if data is None:
-            raise FormatError("blob-missing", f"{name} doesn't exist")
+            raise file_error("blob-missing", "a text or vector file it refers to is missing", name)
         if sha256_hex(data) != name.split(".", 1)[0]:
-            raise FormatError("blob-mismatch", f"{name} doesn't match its hash")
+            raise file_error("blob-mismatch", "a text or vector file doesn't match its name", name)
         return data
 
     def _hit(self, info: CallInfo, key: dict[str, Any]) -> Result | None:
         """Look the key up (spec §8). None on a miss; raises CacheMiss in replay mode."""
-        data = self.store.read(f"{info.entry_id}.json", self.max_entry_bytes)
+        data = self.store.read(f"{info.key_hash}.json", self.max_entry_bytes)
         if data is None:
             if self.mode == "replay":
                 missing = None
                 if isinstance(self.store, FileStore) and not self.store.root.exists():
                     missing = str(self.store.root)  # spec §7.1: nothing recorded yet
-                raise CacheMiss(
-                    info.entry_id, info.label, info.variant, info.attempt, missing_folder=missing
-                )
+                raise CacheMiss(info.label, info.variant, info.attempt, missing_folder=missing)
             return None
         try:
             stored = parse_entry(data)
             check_key_matches(stored, key, self._load_blob)
             content = logical_content(stored, self._load_blob)
         except FormatError as e:
-            e.add_note(f"llmemo entry {info.entry_id} in {self.store!r}")
+            e.add_note(f"llmemo: the entry for {_describe(info)} in {self.store!r}")
             raise
         if stored.content_name == "error":
-            result = Result(None, True, info.entry_id, stored.meta, info, content)
+            result = Result(None, True, stored.entry_id, stored.meta, info, content)
         else:
-            result = Result(content, True, info.entry_id, stored.meta, info)
+            result = Result(content, True, stored.entry_id, stored.meta, info)
         self.stats.add(info.label, stored.meta, cached=True)
         if self._log_hits:
             self._log_line("hit", result)
         if self.on_entry_used:
             self.on_entry_used(result)
         if result.error is not None:
-            raise ReplayedError(info.entry_id, result.error)
+            raise ReplayedError(stored.entry_id, result.error)
         return result
 
     def _before_call(self, info: CallInfo) -> float:
@@ -570,7 +589,7 @@ class Cache:
         """Write the blobs, then the entry (spec §7.2). False if another writer won."""
         for name, data in built.blobs.items():
             self.store.write_blob(name, data)
-        name = f"{built.entry_id}.json"
+        name = f"{built.key_hash}.json"
         if replace:
             self.store.replace(name, built.data)
             return True
@@ -585,39 +604,49 @@ class Cache:
         if limit is not None and not limit.charge(reply.cost_usd) and not limit.warned_unknown_cost:
             limit.warned_unknown_cost = True
             log.warning("llmemo: a backend reported no cost, so the spending limit can't count it")
+        entry_id = new_entry_id()  # spec §5.5
+        winner: Stored | None = None
         duplicate = False
         try:
             try:
-                built = build_entry(key, meta, reply=reply.value)
+                built = build_entry(
+                    key,
+                    meta,
+                    entry_id=entry_id,
+                    previous_ids=self._previous_ids(info) if replace else None,
+                    reply=reply.value,
+                )
             except FormatError as e:
                 e.add_note("The backend's reply or metadata isn't valid, so it wasn't recorded.")
                 raise
-            published = self._write(built, replace)
-            duplicate = not published  # another writer recorded it first (S5)
+            if not self._write(built, replace):
+                # Another writer recorded it first (S5). The ledger row names its entry.
+                duplicate = True
+                data = self.store.read(built.key_hash + ".json", self.max_entry_bytes)
+                winner = parse_entry(data or b"")
+                check_key_matches(winner, key, self._load_blob)
+                entry_id = winner.entry_id
         finally:
             # M7: the call was paid for, whether or not its reply could be recorded.
-            self._ledger_row(info, meta, duplicate=duplicate)
-        if not published:
+            self._ledger_row(info, meta, entry_id, duplicate)
+        if winner is not None:
             log.warning(
                 "llmemo: entry %s was recorded by another writer first; this call's reply was"
                 " discarded and the backend was paid twice (S5)",
-                built.entry_id,
+                entry_id,
             )
-            stored = parse_entry(
-                self.store.read(built.entry_id + ".json", self.max_entry_bytes) or b""
-            )
-            check_key_matches(stored, key, self._load_blob)
+            stored = winner
             load: Callable[[str], bytes] = self._load_blob
         else:
             stored = parse_entry(built.data)  # what a replay will return, e.g. 1.0 -> 1
             load = built.blobs.__getitem__
             if replace:
                 with self._mutex:
-                    self._refreshed.add(info.entry_id)
+                    self._refreshed.add(info.key_hash)
         content = logical_content(stored, load)
         if stored.content_name == "error":
-            raise ReplayedError(info.entry_id, content)
-        result = Result(content, False, info.entry_id, stored.meta, info)
+            raise ReplayedError(stored.entry_id, content)
+        result = Result(content, False, stored.entry_id, stored.meta, info)
         self.stats.add(info.label, meta, cached=False)
         self._log_line("recorded", result)
         if self.after_record:
@@ -626,12 +655,23 @@ class Cache:
             self.on_entry_used(result)
         return result
 
-    def _ledger_row(self, info: CallInfo, meta: dict[str, Any], duplicate: bool) -> None:
+    def _previous_ids(self, info: CallInfo) -> list[str]:
+        """Refresh (spec §5.5): the IDs of the entry being replaced, so they still resolve."""
+        try:
+            data = self.store.read(f"{info.key_hash}.json", self.max_entry_bytes)
+            old = parse_entry(data) if data is not None else None
+        except FormatError:
+            old = None  # a damaged entry can be replaced, but its IDs are lost
+        return [*old.previous_ids, old.entry_id] if old is not None else []
+
+    def _ledger_row(
+        self, info: CallInfo, meta: dict[str, Any], entry_id: str, duplicate: bool
+    ) -> None:
         cost = meta.get("costUsd")
         if self.ledger is None or not isinstance(cost, (int, float)):
             return
         self.ledger.record_call(
-            entry_id=info.entry_id,
+            entry_id=entry_id,
             attempt=info.attempt,
             cost_usd=cost,
             at=meta["recordedAt"],
@@ -653,27 +693,40 @@ class Cache:
         replace: bool,
     ) -> None:
         """E5: no reply arrived. Save it only if asked to."""
-        self._log_line_info("failed", info, error.kind)
         if self.failures == "discard" or error.kind == "usage-limit":
-            return  # a usage limit is about the account, not the request (spec §5.3)
-        built = build_entry(key, self._meta(info, started, None), error=error.to_json())
+            # A usage limit is about the account, not the request (spec §5.3). With
+            # nothing saved there's no entry ID, and the key hash is never logged (K11).
+            self._log_line_info("failed", info, error.kind, None)
+            return
+        built = build_entry(
+            key,
+            self._meta(info, started, None),
+            entry_id=new_entry_id(),
+            previous_ids=self._previous_ids(info)
+            if replace and self.failures == "replay"
+            else None,
+            error=error.to_json(),
+        )
+        self._log_line_info("failed", info, error.kind, built.entry_id)
         if self.failures == "save":
             for name, data in built.blobs.items():
                 self.store.write_blob(name, data)
-            self.store.write_failure(info.entry_id, _failure_id(), built.data)
+            self.store.write_failure(info.key_hash, _failure_id(), built.data)
         elif not self._write(built, replace):
             log.warning(
-                "llmemo: entry %s already exists, so the error entry wasn't written", built.entry_id
+                "llmemo: an entry for %s already exists, so the error entry wasn't written",
+                _describe(info),
             )
 
     def _log_line(self, what: str, result: Result) -> None:
         if self._log:
             cost = result.meta.get("costUsd")
-            self._log_line_info(what, result.info, f"${cost:.6f}" if cost is not None else "")
+            detail = f"${cost:.6f}" if cost is not None else ""
+            self._log_line_info(what, result.info, detail, result.entry_id)
 
-    def _log_line_info(self, what: str, info: CallInfo, detail: str) -> None:
+    def _log_line_info(self, what: str, info: CallInfo, detail: str, entry_id: str | None) -> None:
         if self._log:
-            parts = [f"llmemo {what}", info.entry_id[:12]]
+            parts = [f"llmemo {what}"] + ([entry_id[:12]] if entry_id else [])
             parts += [
                 f"{n}={v}" for n, v in (("label", info.label), ("variant", info.variant)) if v
             ]
@@ -682,3 +735,11 @@ class Cache:
             if detail:
                 parts.append(detail)
             self._log(" ".join(parts))
+
+
+def _describe(info: CallInfo) -> str:
+    """A call, for messages, without its key hash (K11)."""
+    parts = [f"label={info.label!r}"] if info.label is not None else []
+    if info.variant is not None:
+        parts.append(f"variant={info.variant!r}")
+    return ", ".join([*parts, f"attempt={info.attempt}"])

@@ -10,6 +10,7 @@ import asyncio
 import datetime
 import decimal
 import enum
+import json
 import logging
 import multiprocessing
 import os
@@ -158,10 +159,10 @@ def test_miss_in_replay_names_the_key(tmp_path: Path) -> None:
         "label='greet'",
         "variant='t-1'",
         "attempt=2",
-        e.value.entry_id,
         "LLMEMO_MODE=record",
     ):
         assert part in msg
+    assert Cache(store, mode="replay").key_hash(REQUEST, label="greet") not in msg  # K11
 
 
 def test_replay_before_the_first_recording_misses(tmp_path: Path) -> None:
@@ -265,7 +266,8 @@ def test_invalid_reply_isnt_recorded() -> None:
 
 def test_damaged_entry_is_an_error_not_a_miss(tmp_path: Path) -> None:
     cache = Cache(tmp_path / "c", mode="record")
-    eid = cache.call(REQUEST, lambda r: "fixed").entry_id
+    cache.call(REQUEST, lambda r: "fixed")
+    eid = cache.key_hash(REQUEST)
     path = tmp_path / "c" / eid[:3] / f"{eid}.json"
     path.write_text(path.read_text().replace('"Say hi."', '"Say bye."'))
     with pytest.raises(FormatError) as e:
@@ -526,7 +528,7 @@ def test_lost_race_warns_and_returns_the_winner(
 def test_lock_is_refreshed_during_a_long_call(tmp_path: Path) -> None:
     store = FileStore(tmp_path / "c", lock_refresh_s=0.1, lock_stale_s=0.5)
     cache = Cache(store, mode="record")
-    eid = cache.entry_id(REQUEST)
+    eid = cache.key_hash(REQUEST)
     lock = store.path(f"{eid}.lock")
     mtimes: list[float] = []
 
@@ -541,24 +543,27 @@ def test_lock_is_refreshed_during_a_long_call(tmp_path: Path) -> None:
     assert not lock.exists()
 
 
-def test_abandoned_lock_is_taken_over(tmp_path: Path) -> None:
+def test_abandoned_lock_is_taken_over(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     store = FileStore(tmp_path / "c", lock_refresh_s=0.1, lock_stale_s=0.5, poll_s=0.05)
     cache = Cache(store, mode="record")
     cache._open()
-    eid = cache.entry_id(REQUEST)
+    eid = cache.key_hash(REQUEST)
     lock = store.path(f"{eid}.lock")
     lock.parent.mkdir(exist_ok=True)
     lock.write_text("{}")  # a crashed process's lock
     old = time.time() - 10
     os.utime(lock, (old, old))
-    assert cache.call(REQUEST, lambda r: "ok").reply == "ok"
+    with caplog.at_level(logging.WARNING, "llmemo"):
+        assert cache.call(REQUEST, lambda r: "ok").reply == "ok"
     assert not lock.exists()
+    assert any("abandoned lock" in m for m in caplog.messages)
+    assert not any(eid in m for m in caplog.messages)  # K11
 
 
 def test_waits_for_a_live_lock(tmp_path: Path) -> None:
     store = FileStore(tmp_path / "c", poll_s=0.05)
     holder = Cache(store, mode="record")
-    eid = holder.entry_id(REQUEST)
+    eid = holder.key_hash(REQUEST)
     holder._open()
     assert store.try_lock(eid)  # as if another process were recording it
 
@@ -621,7 +626,7 @@ def test_entries_lists_every_entry(tmp_path: Path) -> None:
     g1 = next(e for e in entries if e.meta["tags"]["game"] == "g1")
     assert (g1.label, g1.variant, g1.attempt, g1.request) == ("greet", None, 0, REQUEST)
     assert g1.reply == {"echo": REQUEST} and not g1.is_error and g1.error is None
-    assert g1.entry_id == cache.entry_id(REQUEST, label="greet")
+    assert g1.key_hash == cache.key_hash(REQUEST, label="greet") != g1.entry_id
     g2 = next(e for e in entries if e.meta["tags"]["game"] == "g2")
     assert (g2.variant, g2.attempt) == ("trial-2", 1)
 
@@ -667,3 +672,130 @@ def test_entries_check_files(tmp_path: Path) -> None:
     with pytest.raises(FormatError) as e:
         list(cache.entries())
     assert e.value.code == "content-mismatch"
+
+
+# Entry IDs (K11, spec §5.5) --------------------------------------------------------------
+
+
+def test_entry_ids_are_random_and_used_everywhere(tmp_path: Path) -> None:
+    from llmemo import Ledger
+
+    lines: list[str] = []
+    used: list[Result] = []
+    ledger = Ledger(tmp_path / "spend", branch="main", developer="dev")
+    cache = Cache(
+        tmp_path / "c", mode="record", ledger=ledger, log_calls=lines.append,
+        on_entry_used=used.append,
+    )  # fmt: skip
+    first = cache.call(REQUEST, Counter(), label="greet")
+    key_hash = cache.key_hash(REQUEST, label="greet")
+    assert len(first.entry_id) == 64 and first.entry_id != key_hash
+    assert (tmp_path / "c" / key_hash[:3] / f"{key_hash}.json").is_file()  # files use the hash
+    again = cache.call(REQUEST, no_call, label="greet")
+    assert again.cached and again.entry_id == first.entry_id
+    assert [r.entry_id for r in used] == [first.entry_id] * 2
+    row = json.loads((ledger.path).read_text())
+    assert row["entryId"] == first.entry_id
+    assert all(first.entry_id[:12] in line and key_hash[:12] not in line for line in lines)
+    other = Cache(MemoryStore(), mode="record").call(REQUEST, Counter(), label="greet")
+    assert other.entry_id != first.entry_id  # two caches, two IDs
+
+
+def test_failures_get_ids_and_log_no_key_hash(tmp_path: Path) -> None:
+    lines: list[str] = []
+    cache = Cache(tmp_path / "c", mode="record", failures="save", log_calls=lines.append)
+    with pytest.raises(BackendError):
+        cache.call(REQUEST, failing)
+    [record] = cache.entries(failures=True)
+    assert record.failure_id and len(record.entry_id) == 64
+    assert record.entry_id[:12] in lines[0]
+    assert cache.find(record.entry_id) is not None
+
+    lines.clear()
+    discard = Cache(MemoryStore(), mode="record", log_calls=lines.append)
+    with pytest.raises(BackendError):
+        discard.call(REQUEST, failing, label="x")
+    assert lines == ["llmemo failed label=x http"]  # nothing saved, so no ID at all
+
+    replayed = Cache(MemoryStore(), mode="record", failures="replay")
+    with pytest.raises(BackendError):
+        replayed.call(REQUEST, failing)
+    with pytest.raises(ReplayedError) as e:
+        replayed.call(REQUEST, no_call)
+    [entry] = replayed.entries()
+    assert e.value.entry_id == entry.entry_id != replayed.key_hash(REQUEST)
+
+
+def test_refresh_keeps_previous_ids_findable(tmp_path: Path) -> None:
+    ids: list[str] = []
+    replies = iter(["one", "two", "three"])
+    for _ in range(3):
+        cache = Cache(tmp_path / "c", mode="record", refresh=lambda info: True)
+        ids.append(cache.call(REQUEST, lambda r: next(replies)).entry_id)
+    assert len(set(ids)) == 3
+    [entry] = cache.entries()
+    assert entry.entry_id == ids[2] and entry.previous_entry_ids == ids[:2]
+    for i in ids:
+        found = cache.find(i)
+        assert found is not None and found.reply == "three"
+    assert cache.find("0" * 64) is None
+
+
+def test_damaged_listing_names_the_file_only_in_an_attribute(tmp_path: Path) -> None:
+    cache = Cache(tmp_path / "c", mode="record")
+    cache.call(REQUEST, Counter())
+    key_hash = cache.key_hash(REQUEST)
+    path = tmp_path / "c" / key_hash[:3] / f"{key_hash}.json"
+    path.write_text("{")
+    with pytest.raises(FormatError) as e:
+        list(cache.entries())
+    assert e.value.file == path.name
+    assert key_hash not in str(e.value) and key_hash not in "".join(e.value.__notes__)
+
+
+def _as_format_1(path: Path) -> None:
+    """Rewrite a format 2 entry file the way llmemo 0.2 wrote it."""
+    entry = json.loads(path.read_text())
+    entry["entryFormat"] = 1
+    del entry["entryId"]
+    entry.pop("previousEntryIds", None)
+    path.write_text(json.dumps(entry, indent=2, sort_keys=True) + "\n")
+
+
+def test_assign_ids_converts_format_1(tmp_path: Path) -> None:
+    from llmemo import assign_ids
+
+    root = tmp_path / "c"
+    cache = Cache(root, mode="record", failures="save")
+    cache.call(REQUEST, lambda r: "line 1\nline 2", label="greet")
+    with pytest.raises(BackendError):
+        cache.call({"n": 2}, failing)
+    for path in root.glob("*/*.json"):
+        _as_format_1(path)
+    replay = Cache(root, mode="replay")
+    with pytest.raises(FormatError) as e:
+        replay.call(REQUEST, no_call, label="greet")
+    assert e.value.code == "unsupported-format" and "assign_ids" in str(e.value)
+
+    with pytest.warns(DeprecationWarning, match="0.4.0"):
+        converted = assign_ids(root)
+    old = cache.key_hash(REQUEST, label="greet")
+    assert list(converted) == [old]  # failure records are converted but not listed
+    result = replay.call(REQUEST, no_call, label="greet")
+    assert result.reply == "line 1\nline 2" and result.entry_id == converted[old]
+    found = replay.find(old)  # an old ledger row's ID still resolves
+    assert found is not None and found.entry_id == converted[old]
+    assert len(list(replay.entries(failures=True))) == 2
+    with pytest.warns(DeprecationWarning):
+        assert assign_ids(replay) == {}  # already converted
+
+
+def test_missing_text_file_is_named_only_in_an_attribute() -> None:
+    store = MemoryStore()
+    Cache(store, mode="record").call(REQUEST, lambda r: "line 1\nline 2")
+    [text] = [n for n in store.files() if n.endswith(".txt")]
+    del store._files[text]
+    with pytest.raises(FormatError) as e:
+        Cache(store, mode="replay").call(REQUEST, no_call)
+    assert e.value.code == "blob-missing" and e.value.file == text
+    assert text[:64] not in str(e.value) + "".join(e.value.__notes__)  # K11

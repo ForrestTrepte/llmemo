@@ -18,7 +18,8 @@
   "meta": {
     "recordedAt": "2026-11-20T22:15:00.000Z"
   },
-  "id": "e521d70daba10fa22e4a65fd402093af7002355494bee3bf5f171427d8d45555",
+  "entryId": "0699f30eb036504279a3fe78a707bf762a5d9bb6854b07300e1cca0abf2b4c47",
+  "keyHash": "e521d70daba10fa22e4a65fd402093af7002355494bee3bf5f171427d8d45555",
   "expectedReply": [
     "line 1\r\nline 2\r\n",
     "﻿starts with a BOM\n",

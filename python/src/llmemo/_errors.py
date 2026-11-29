@@ -38,14 +38,25 @@ class FormatError(LlmemoError, ValueError):
         assert code in FORMAT_CODES, code
         super().__init__(f"{code}: {message}")
         self.code = code
+        self.file: str | None = None
+        """The name of the cache file the problem is in, when it's known. It's kept out of
+        the message because a file's name is the key hash of its entry, or the hash of
+        its text, and either can confirm a guess about a private request (K11)."""
+
+
+def file_error(code: str, message: str, name: str) -> FormatError:
+    """A FormatError about one cache file, named only in its `file` attribute (K11)."""
+    e = FormatError(code, message)
+    e.file = name
+    return e
 
 
 class CacheMiss(LlmemoError):
-    """A lookup missed in replay mode (M2)."""
+    """A lookup missed in replay mode (M2). The message names the call by label, variant,
+    and attempt, never by key hash, since CI logs may be public (K11)."""
 
     def __init__(
         self,
-        entry_id: str,
         label: str | None,
         variant: str | None,
         attempt: int,
@@ -55,7 +66,7 @@ class CacheMiss(LlmemoError):
         parts = [f"label={label!r}"] if label is not None else []
         if variant is not None:
             parts.append(f"variant={variant!r}")
-        parts += [f"attempt={attempt}", f"entry {entry_id}"]
+        parts.append(f"attempt={attempt}")
         folder = (
             f" The cache folder {missing_folder} doesn't exist yet. If that path is wrong, fix"
             " it. Otherwise nothing has been recorded there."
@@ -71,7 +82,6 @@ class CacheMiss(LlmemoError):
             " money), then commit the new files in the cache folder."
         )
         self.missing_folder = missing_folder
-        self.entry_id = entry_id
         self.label = label
         self.variant = variant
         self.attempt = attempt

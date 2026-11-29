@@ -72,7 +72,7 @@ def test_key(case: dict[str, Any]) -> None:
     env = make_key(inp["request"], **key_args(inp))
     assert canonical_bytes(env) == case["canonical"].encode("utf-8")
     cache = Cache(FileStore("unused"), mode="replay")
-    assert cache.entry_id(inp["request"], **key_args(inp)) == case["sha256"]
+    assert cache.key_hash(inp["request"], **key_args(inp)) == case["sha256"]
 
 
 @pytest.mark.parametrize("case", INVALID_KEYS, ids=[c["name"] for c in INVALID_KEYS])
@@ -99,17 +99,18 @@ def test_entry_write(folder: Path, tmp_path: Path) -> None:
     store = FileStore(tmp_path / "cache")
     store.open(create=True)
     env = make_key(case["key"]["request"], **key_args(case["key"]))
+    ids = {"entry_id": case["entryId"], "previous_ids": case.get("previousEntryIds")}
     if "error" in case:
-        built = build_entry(env, case["meta"], error=case["error"])
+        built = build_entry(env, case["meta"], **ids, error=case["error"])
     else:
-        built = build_entry(env, case["meta"], reply=unmark(case["reply"]))
-    assert built.entry_id == case["id"]
+        built = build_entry(env, case["meta"], **ids, reply=unmark(case["reply"]))
+    assert built.key_hash == case["keyHash"]
     for name, data in built.blobs.items():
         store.write_blob(name, data)
     if "failureId" in case:
-        store.write_failure(built.entry_id, case["failureId"], built.data)
+        store.write_failure(built.key_hash, case["failureId"], built.data)
     else:
-        assert store.publish(f"{built.entry_id}.json", built.data)
+        assert store.publish(f"{built.key_hash}.json", built.data)
     assert tree(tmp_path / "cache") == tree(folder / "cache")
 
 
@@ -122,20 +123,25 @@ def test_entry_read(folder: Path) -> None:
         # A failure record doesn't affect lookups (spec §5.3).
         with pytest.raises(CacheMiss):
             cache.call(request, no_call, **args)
-        path = folder / "cache" / case["id"][:3] / f"{case['id']}.{case['failureId']}.failure.json"
+        h = case["keyHash"]
+        path = folder / "cache" / h[:3] / f"{h}.{case['failureId']}.failure.json"
         stored = parse_entry(path.read_bytes())
         assert same(logical_content(stored, cache._load_blob), case["expectedError"])
+        assert stored.entry_id == case["entryId"]
     elif "expectedError" in case:
         with pytest.raises(ReplayedError) as e:
             cache.call(request, no_call, **args)
         assert same(e.value.error, case["expectedError"])
         assert e.value.kind == case["expectedError"]["kind"]
+        assert e.value.entry_id == case["entryId"]
     else:
         result = cache.call(request, no_call, **args)
         assert result.cached
-        assert result.entry_id == case["id"]
+        assert result.entry_id == case["entryId"]
         assert same(result.reply, case["expectedReply"])
         assert same(result.meta, case["meta"])
+        [entry] = cache.entries()
+        assert entry.previous_entry_ids == case.get("previousEntryIds", [])
 
 
 # read-ok/ and read-errors/ ---------------------------------------------------------------
@@ -149,7 +155,7 @@ def test_read_ok(folder: Path) -> None:
     case = load(folder / "case.json")
     cache = Cache(folder / "cache", mode="replay")
     result = cache.call(case["key"]["request"], no_call, **key_args(case["key"]))
-    assert result.entry_id == case["id"]
+    assert result.entry_id == case["expectedEntryId"]
     assert same(result.reply, case["expectedReply"])
 
 
