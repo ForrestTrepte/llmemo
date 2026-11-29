@@ -412,6 +412,26 @@ def test_log_lines() -> None:
     assert all("label=greet" in line for line in lines)
 
 
+def test_log_misses_only(capsys: pytest.CaptureFixture[str]) -> None:
+    """#6: "misses" prints calls that reached the backend, not hits."""
+    cache = Cache(MemoryStore(), mode="record", log_calls="misses")
+    cache.call(REQUEST, Counter(), label="greet")
+    cache.call(REQUEST, Counter(), label="greet")
+
+    def fail(request: Any) -> str:
+        raise BackendError("timeout", "too slow")
+
+    with pytest.raises(BackendError):
+        cache.call({"n": 2}, fail)
+    lines = capsys.readouterr().err.splitlines()
+    assert [line.split()[1] for line in lines] == ["recorded", "failed"]
+
+
+def test_log_calls_checked() -> None:
+    with pytest.raises(ValueError, match="log_calls"):
+        Cache(MemoryStore(), mode="record", log_calls="hits")  # type: ignore[arg-type]
+
+
 # Parallel recording (S5, S6) -------------------------------------------------------------
 
 

@@ -34,6 +34,7 @@ from ._stored import sha256_hex
 
 Mode = Literal["record", "replay"]
 Failures = Literal["discard", "save", "replay"]
+LogCalls = Literal["all", "misses"]
 MODES: tuple[Mode, ...] = ("record", "replay")
 
 
@@ -163,8 +164,10 @@ class Cache:
     - `before_record`, `after_record`, `on_entry_used`: hooks (A5). `on_entry_used` sees
       every entry a call returns, hit or recorded, so it can collect hashes for pruning.
     - `ledger`: a Ledger that gets one row per backend call that reports a cost (M7).
-    - `log_calls`: True prints one line per hit and miss to stderr; a callable gets the
-      lines instead (A7). Otherwise llmemo is quiet, apart from warnings.
+    - `log_calls`: `"all"` (or True) prints one line per call to stderr, hits included;
+      `"misses"` prints only calls that reached the backend (`recorded` and `failed`),
+      which keeps a replayed run quiet; a callable gets every line instead (A7).
+      Otherwise llmemo is quiet, apart from warnings.
     """
 
     def __init__(
@@ -182,7 +185,7 @@ class Cache:
         after_record: Callable[[Result], None] | None = None,
         on_entry_used: Callable[[Result], None] | None = None,
         ledger: Ledger | None = None,
-        log_calls: bool | Callable[[str], None] = False,
+        log_calls: bool | LogCalls | Callable[[str], None] = False,
         max_entry_bytes: int = DEFAULT_MAX_ENTRY_BYTES,
         max_blob_bytes: int = DEFAULT_MAX_BLOB_BYTES,
     ) -> None:
@@ -212,10 +215,13 @@ class Cache:
         self.max_entry_bytes = max_entry_bytes
         self.max_blob_bytes = max_blob_bytes
         self.stats = Stats()
-        if log_calls is True:
+        if log_calls is True or log_calls in ("all", "misses"):
             self._log: Callable[[str], None] | None = lambda line: print(line, file=sys.stderr)
+        elif isinstance(log_calls, str):
+            raise ValueError(f"log_calls must be 'all' or 'misses', not {log_calls!r}")
         else:
             self._log = log_calls or None
+        self._log_hits = log_calls != "misses"
         self._mutex = threading.Lock()
         self._opened = False
         self._inflight: dict[str, Future[None]] = {}
@@ -428,7 +434,8 @@ class Cache:
         else:
             result = Result(content, True, info.entry_id, stored.meta, info)
         self.stats.add(info.label, stored.meta, cached=True)
-        self._log_line("hit", result)
+        if self._log_hits:
+            self._log_line("hit", result)
         if self.on_entry_used:
             self.on_entry_used(result)
         if result.error is not None:

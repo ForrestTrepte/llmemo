@@ -495,6 +495,8 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-22 | A usage limit is failure kind `usage-limit`, raised as `UsageLimitReached` with `resets_at` and `limit_type`. It's never stored, whatever `failures` is. `ClaudeCli` detects it from the CLI's `api_error: "usage_limit_reached"` and reads the reset time from `api_error_params.rate_limit_info`, with no guessing from message text | A harness can stop and resume from the cache (ConceptExpansion's feedback). A stored one would replay after the limit resets. The CLI marks those members internal, so if they change, the call falls back to `http`/`process` |
 | 2026-11-22 | The devcontainer doesn't keep `~/.claude` on a volume. A rebuild starts Claude Code fresh, so log in again | The volume only helped across rebuilds of one codespace, missed `~/.claude.json`, and needed a root `chown`. Anything worth keeping goes in checked-in files (CLAUDE.md) |
 | 2026-11-22 | Version 0.2.0, tagged `v0.2.0`. It's a minor version, not 0.1.1 | It adds `UsageLimitReached` and `LLMEMO_DEVELOPER`, and changes ledger file names and the missing-folder error. A 0.x package bumps its minor version for new or changed behaviour |
+| 2026-11-29 | Issues #5–#8 all go into 0.3.0, one commit each | ConceptExpansion, the only user, asked for them and upgrades at once |
+| 2026-11-29 | `log_calls="misses"` prints only calls that reached the backend (#6). `True` means `"all"` | A replayed run prints hundreds of hit lines that bury the few that cost money or failed |
 
 ## Open questions
 
@@ -502,6 +504,20 @@ None right now.
 
 ## Next steps
 
+0. **Finish 0.3.0 on the `release-0.3.0` branch**, one reviewed commit per issue (see
+   CLAUDE.md). #6 (`log_calls="misses"`) is done. Still to do, in this order:
+   1. #5 `Cache.entries()`: iterate over every entry, backed by `Store.names()`.
+   2. #7 random entry IDs: `entryFormat` 2 with `entryId` and `previousEntryIds`,
+      `Cache.find`, `Cache.key_hash` (replacing `entry_id`, no alias), and
+      `assign_ids()`, deprecated at once and removed in 0.4.0. Key hashes never appear in
+      results, hooks, ledgers, logs, or error messages. Spec §3, §5, §8, §9, §10 and the
+      vectors change with it, and K1 (`[CE 1]`) and M2 (`[CE 16]`) are reworded. Convert
+      `python/tests/cache` and `python/examples/cache` with `assign_ids` in the same commit.
+   3. #8 `ClaudeCli.usage()` / `record_usage()` and the `subscription-usage` ledger row.
+      Keep every member of `rate_limit_info` as reported (the CLI also sends
+      `overageStatus` and `overageDisabledReason`).
+   4. Release 0.3.0 (see Releasing), and tell ConceptExpansion to run `assign_ids` on its
+      caches.
 1. **Tell ConceptExpansion** what 0.2.0 changes for it. Don't edit that repo unless the
    owner asks:
    - Upgrade by running the install command in [Using llmemo](#using-llmemo) (`@v0.2.0`).
