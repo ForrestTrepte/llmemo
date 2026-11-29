@@ -23,7 +23,26 @@ into a checked-in file.
   reason), remove open questions that have been answered, and rewrite **Next steps** so
   a fresh session can continue without this conversation's context.
 - Leave history to git. Don't keep a changelog in the docs.
-- Commit only when the user asks.
+
+## Commits and review
+
+Work on a branch, never on `main`. There are two modes:
+
+- **Review each commit (the default).** One commit per issue or self-contained change,
+  plus a separate release commit. Before each commit, stop and show the user what it
+  will contain (the files, a summary, and the test results), and commit only after they
+  approve. Each commit should pass the tests on its own. If work for several commits has
+  piled up uncommitted, rebuild each commit's state in turn rather than committing it
+  all together.
+- **Batch mode.** Commit as you go without stopping, and the user reviews the whole series
+  in a pull request at the end. The user may ask for it to get through a series of tasks
+  without pauses. You may ask for it when it would help, e.g. to try different
+  approaches and commit and revert freely, or to see how a series of changes fits
+  together before the user reviews one. Ask before switching. Batch mode lasts until
+  that series is done.
+
+In either mode, keep commits to one issue or change each, and say `Closes #n` in a
+commit that finishes issue n.
 
 ## Requirements
 
