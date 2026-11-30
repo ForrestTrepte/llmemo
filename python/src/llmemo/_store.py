@@ -370,6 +370,31 @@ class FileStore:
 
     # Maintenance ------------------------------------------------------------------------
 
+    def _unlisted_files(self) -> list[tuple[str, str, str]]:
+        """For Cache.verify (T5): files `names()` doesn't list, as (path relative to the
+        root, code, message). Locks, temporary files, and files llmemo doesn't write."""
+        out: list[tuple[str, str, str]] = []
+        if not self.root.is_dir():
+            return out
+        for path in sorted(self.root.iterdir()):
+            if not (path.is_dir() and _prefix.fullmatch(path.name)):
+                if _root_temp.fullmatch(path.name):
+                    out.append((path.name, "leftover-temp", "left by a writer creating the cache"))
+                elif path.name not in _ROOT_FILES:
+                    out.append((path.name, "unexpected-file", "not a file llmemo writes"))
+                continue
+            for file in sorted(path.iterdir()):
+                rel = f"{path.name}/{file.name}"
+                if not file.name.startswith(path.name):
+                    out.append((rel, "unexpected-file", "in the wrong prefix folder"))
+                elif _lock.fullmatch(file.name):
+                    out.append((rel, "leftover-lock", "a lock; is something recording now?"))
+                elif _temp.fullmatch(file.name):
+                    out.append((rel, "leftover-temp", "a temporary file left by a writer"))
+                elif not _published.fullmatch(file.name):
+                    out.append((rel, "unexpected-file", "not a file llmemo writes"))
+        return out
+
     def cleanup(self, older_than_s: float = 3600.0) -> int:
         """Delete temp files older than an hour, and abandoned locks (§7.3). Returns a count.
 
@@ -389,6 +414,13 @@ class FileStore:
 
 
 _prefix = re.compile(r"[0-9a-f]{3}")
+_lock = re.compile(r"[0-9a-f]{64}\.lock")
+_temp = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{16}\.tmp")
+_root_temp = re.compile(r"llmemo\.[0-9a-f]{16}\.tmp")
+_published = re.compile(
+    r"[0-9a-f]{64}(?:\.(?:txt|f64|f32)|(?:\.\d{8}T\d{9}Z-[0-9a-f]{8}\.failure)?\.json)"
+)
+_ROOT_FILES = frozenset({"llmemo.json", ".gitattributes", ".gitignore"})
 _creating = re.compile(r"\.gitattributes|\.gitignore|llmemo\.json|llmemo\.[0-9a-f]{16}\.tmp")
 
 

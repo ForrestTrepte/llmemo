@@ -6,7 +6,7 @@ import hashlib
 import math
 import re
 import struct
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any, Literal
 
 from ._errors import FormatError
@@ -116,6 +116,21 @@ def check_refs(v: object, where: Where) -> None:
     elif isinstance(v, dict) and _ref(v, where) is None:
         for item in v.values():
             check_refs(item, where)
+
+
+def refs(v: object, where: Where) -> Iterator[str]:
+    """The names (`<sha256>.<ext>`) of the text and vector files a stored value refers to.
+    The syntax must already be checked."""
+    if isinstance(v, list):
+        for item in v:
+            yield from refs(item, where)
+    elif isinstance(v, dict):
+        ref = _ref(v, where)
+        if ref is not None:
+            yield f"{ref[0]}.{ref[1]}"
+        else:
+            for item in v.values():
+                yield from refs(item, where)
 
 
 def _ref(v: dict[str, Any], where: Where) -> tuple[str, str] | None:

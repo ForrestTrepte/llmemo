@@ -14,7 +14,7 @@ from collections.abc import Awaitable, Callable, Iterator, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from functools import cached_property
+from functools import cached_property, lru_cache
 from typing import Any, Literal
 
 from ._entry import (
@@ -23,6 +23,7 @@ from ._entry import (
     Built,
     Stored,
     build_entry,
+    check_error,
     check_key_matches,
     key_hash_of,
     logical_content,
@@ -35,7 +36,7 @@ from ._errors import BackendError, CacheMiss, FormatError, ReplayedError, file_e
 from ._ledger import Ledger
 from ._stats import SpendLimit, Stats
 from ._store import FileStore, Store, log
-from ._stored import sha256_hex
+from ._stored import Where, decode_blob, from_stored, refs, sha256_hex
 
 Mode = Literal["record", "replay"]
 Failures = Literal["discard", "save", "replay"]
@@ -114,6 +115,30 @@ class Result:
 
 
 _ENTRY_NAME = re.compile(r"([0-9a-f]{64})(?:\.(\d{8}T\d{9}Z-[0-9a-f]{8})\.failure)?\.json")
+
+
+_BLOB_NAME = re.compile(r"([0-9a-f]{64})\.(txt|f64|f32)")
+
+
+@dataclass(frozen=True)
+class Problem:
+    """One problem `Cache.verify()` found.
+
+    `path` is the file's path relative to the cache root, e.g. `3fa/3fa….json`. `code` is
+    one of the spec's error codes (§8), or `leftover-lock`, `leftover-temp`, or
+    `unexpected-file`.
+    """
+
+    path: str
+    code: str
+    message: str
+
+    def __str__(self) -> str:
+        return f"{self.path}: {self.code}: {self.message}"
+
+
+def _problem(name: str, e: FormatError) -> Problem:
+    return Problem(f"{name[:3]}/{name}", e.code, str(e).split(": ", 1)[-1])
 
 
 class Entry:
@@ -441,6 +466,72 @@ class Cache:
                 e.add_note(f"llmemo: a damaged file in folder {name[:3]} of {self.store!r}")
                 raise
             yield Entry(match[1], stored, self._load_blob, match[2])
+
+    def verify(self) -> list[Problem]:
+        """Check every file in the cache (T5) and return the problems found, each with
+        its path. An empty list means the cache is sound.
+
+        It runs the reading checks of spec §8 on every entry and failure record, checks
+        that each stored key hashes to its file's name and that every text and vector
+        file is intact, and reports locks, temporary files, and files llmemo doesn't
+        write. It changes nothing.
+
+        The paths are hashes, so this is the one place llmemo shows them (K11). Use the
+        result to fix the cache, and don't publish it for a private cache.
+        """
+        self.store.open(create=False)  # verify never creates a cache
+        names = list(self.store.names())
+        problems: list[Problem] = []
+
+        # Text and vector files, each checked once.
+        present = {n for n in names if _BLOB_NAME.fullmatch(n)}
+        good: set[str] = set()
+        for name in sorted(present):
+            try:
+                decode_blob(self._load_blob(name), name.rsplit(".", 1)[1])
+            except FormatError as e:
+                problems.append(_problem(name, e))
+            else:
+                good.add(name)
+
+        # Entries and failure records. A text used by many keys is read once.
+        load = lru_cache(maxsize=256)(self._load_blob)
+        for name in names:
+            match = _ENTRY_NAME.fullmatch(name)
+            if match is None:
+                continue
+            try:
+                data = self.store.read(name, self.max_entry_bytes)
+                if data is None:
+                    continue  # removed meanwhile
+                stored = parse_entry(data)
+                parts: tuple[tuple[Where, Any], ...] = (
+                    ("key", stored.key),
+                    (stored.content_name, stored.content),
+                )
+                for where, value in parts:
+                    for ref in refs(value, where):
+                        path = f"{ref[:3]}/{ref}"
+                        if ref not in present:
+                            raise FormatError(
+                                "blob-missing", f"it refers to {path}, which is missing"
+                            )
+                        if ref not in good:
+                            raise FormatError(
+                                "blob-invalid", f"it refers to {path}, which is damaged"
+                            )
+                if key_hash_of(logical_key(stored, load)) != match[1]:
+                    raise FormatError(
+                        "key-mismatch", "the stored key doesn't hash to the file's name"
+                    )
+                if stored.content_name == "error":
+                    check_error(from_stored(stored.content, "error", load))
+            except FormatError as e:
+                problems.append(_problem(name, e))
+
+        if isinstance(self.store, FileStore):
+            problems += [Problem(*p) for p in self.store._unlisted_files()]
+        return sorted(problems, key=lambda p: (p.path, p.code))
 
     def find(self, entry_id: str) -> Entry | None:
         """The entry (or failure record) with this entry ID, now or before a refresh or

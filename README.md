@@ -344,7 +344,9 @@ There is no default mode. The caller must choose one. `[user]`
 - **T4. Cost and latency report:** what a run (or a set of entries) would have cost, and
   how long it would have taken, without the cache. `[T] [SC] [WS]`
 - **T5. Verify:** every entry parses and matches its hash and key, there are no leftover
-  locks or temporary files, and no known secret value appears anywhere. `[T]`
+  locks or temporary files, and no known secret value appears anywhere. It's the one
+  place llmemo shows file names, which are hashes (K11). `Cache.verify()` does all but
+  the secret scan, which comes later. `[T]`
 - **T6. (later) Explain a miss** by showing which field differs from the nearest entry
   with the same label. `[CE 25]`
 - **T7. (later) Command-line tool** for stats, showing entries, verifying, pruning, and
@@ -507,6 +509,7 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-29 | Entry IDs become random 64-hex IDs stored in the entry (`entryFormat` 2, #7). The SHA-256 of the key is the **key hash**, used only for file names and lookups | A key hash is a fingerprint of its request, so a published one (e.g. in the committed ledger) lets anyone confirm a guess about a private request. 64 hex keeps the ledger format unchanged |
 | 2026-11-29 | No key hash or text-file hash appears in results, hooks, ledgers, logs, or error messages. `CacheMiss` names label, variant, and attempt only, a failure with no entry is logged without an ID, and a damaged file is named only in `FormatError.file` | Logs and CI output are often public. If misses become hard to identify, find another way then |
 | 2026-11-29 | Readers accept only `entryFormat` 2. `assign_ids()` converts a format 1 cache, keeping each old ID in `previousEntryIds`, and is deprecated from the start (removed in 0.4.0). `Cache.entry_id()` is renamed `key_hash()` with no alias, and `CallInfo.entry_id` is `CallInfo.key_hash` | Only ConceptExpansion has format 1 caches, and it converts once. One entry schema keeps readers and `find()` simple, and old ledger rows still resolve |
+| 2026-11-30 | `Cache.verify()` (T5) returns a list of `Problem`s (path, code, message): the §8 checks on every entry and failure record, each stored key against its file name, every text and vector file, and locks, temporary files, and unexpected files. No secret scan yet. It never creates a cache | Bad-file errors will stop naming files (K11) and point here instead, so it has to exist first. A method, not a command-line tool, while T7 waits |
 
 ## Open questions
 
@@ -515,15 +518,24 @@ None right now.
 ## Next steps
 
 0. **Finish 0.3.0 on the `release-0.3.0` branch**, one reviewed commit per issue (see
-   CLAUDE.md). #6 (`log_calls="misses"`), #5 (`Cache.entries()`), and #7 (random entry
-   IDs, `entryFormat` 2) are done. Still to do, in this order:
-   1. #8 `ClaudeCli.usage()` / `record_usage()` and the `subscription-usage` ledger row.
+   CLAUDE.md). #6 (`log_calls="misses"`), #5 (`Cache.entries()`), #7 (random entry
+   IDs, `entryFormat` 2), and `Cache.verify()` (T5) are done. Still to do, in this order:
+   1. **Keep key hashes inside the store.** A private `KeyHash` type whose only accessor
+      is `reveal_key_hash()`, called only where a `# key-hash-ok: <reason>` comment says
+      why (a test enforces this). `Store` methods take a `KeyHash`, so only the store
+      builds file names, and `Store.names()` becomes opaque entry references. The store
+      catches its own `OSError`s and re-raises them without paths. Remove
+      `Cache.key_hash()`, `Entry.key_hash`, `CallInfo.key_hash`, and `FormatError.file`.
+      Replace the `refresh` predicate with a per-call `refresh=True` (still once per
+      `Cache`), and reword M3 (`[CE 17]`). No message or warning names a file or prefix
+      folder; bad-file errors say to run `Cache.verify()`.
+   2. #8 `ClaudeCli.usage()` / `record_usage()` and the `subscription-usage` ledger row.
       Keep every member of `rate_limit_info` as reported (the CLI also sends
       `overageStatus` and `overageDisabledReason`).
-   2. Release 0.3.0 (see Releasing), and tell ConceptExpansion what changes for it: run
-      `assign_ids` once on each cache, `entry_id()` is now `key_hash()`, `CallInfo.entry_id`
-      is `CallInfo.key_hash`, `CacheMiss` no longer has `entry_id`, and K1 (`[CE 1]`) and
-      M2 (`[CE 16]`) are reworded.
+   3. Release 0.3.0 (see Releasing), and tell ConceptExpansion what changes for it: run
+      `assign_ids` once on each cache, `entry_id()` is gone, `refresh` is a per-call flag,
+      `CacheMiss` no longer has `entry_id`, `Cache.verify()` exists, and K1 (`[CE 1]`), M2
+      (`[CE 16]`), and M3 (`[CE 17]`) are reworded.
 1. **Tell ConceptExpansion** what 0.2.0 changes for it. Don't edit that repo unless the
    owner asks:
    - Upgrade by running the install command in [Using llmemo](#using-llmemo) (`@v0.2.0`).
@@ -535,5 +547,5 @@ None right now.
 2. **Maintenance tools:** a spending report from the ledgers (`summarize_spending`
    exists; compare it with the latest `key-total` row, which `OpenRouter.record_key_total`
    writes, to show unseen spending), prune (T3, from hashes collected by `on_entry_used`),
-   a cost and latency report (T4, from `Stats`), and verify (T5, the §8 checks on every
-   file, plus leftover locks and temp files and known secret values).
+   a cost and latency report (T4, from `Stats`), and verify's scan for known secret
+   values (T5).

@@ -39,6 +39,7 @@ from llmemo import (
     Vector,
 )
 from llmemo._entry import make_key
+from llmemo._stored import sha256_hex
 
 
 @pytest.fixture(autouse=True)
@@ -799,3 +800,87 @@ def test_missing_text_file_is_named_only_in_an_attribute() -> None:
         Cache(store, mode="replay").call(REQUEST, no_call)
     assert e.value.code == "blob-missing" and e.value.file == text
     assert text[:64] not in str(e.value) + "".join(e.value.__notes__)  # K11
+
+
+# Verify (T5) -----------------------------------------------------------------------------
+
+
+def _codes(cache: Cache) -> dict[str, str]:
+    return {p.path: p.code for p in cache.verify()}
+
+
+def test_verify_a_sound_cache(tmp_path: Path) -> None:
+    cache = Cache(tmp_path / "c", mode="record", failures="save")
+    cache.call(REQUEST, lambda r: {"text": "line 1\nline 2", "v": Vector([0.5, 1.5])})
+    with pytest.raises(BackendError):
+        cache.call({"n": 2}, failing)
+    assert cache.verify() == []
+    assert Cache(MemoryStore(), mode="record").verify() == []
+    missing = Cache(tmp_path / "none", mode="record")
+    assert missing.verify() == [] and not (tmp_path / "none").exists()  # creates nothing
+
+
+@pytest.mark.parametrize("folder", ["tests/cache", "examples/cache"])
+def test_verify_committed_caches(folder: str) -> None:
+    assert Cache(Path(__file__).parent.parent / folder, mode="replay").verify() == []
+
+
+def test_verify_reports_each_damaged_file(tmp_path: Path) -> None:
+    root = tmp_path / "c"
+    cache = Cache(root, mode="record")
+    cache.call({"n": 1}, lambda r: "reply 1")
+    cache.call({"n": 2}, lambda r: "two\nlines")
+    cache.call({"n": 3}, lambda r: "reply 3")
+    h1, h2, h3 = (cache.key_hash({"n": n}) for n in (1, 2, 3))
+
+    def entry(h: str) -> Path:
+        return root / h[:3] / f"{h}.json"
+
+    entry(h1).write_text(entry(h1).read_text().replace("reply 1", "edited"))
+    text = sha256_hex(b"two\nlines")
+    (root / text[:3] / f"{text}.txt").write_bytes(b"two\nLINES")
+    moved = root / "000" / f"{'0' * 64}.json"
+    moved.parent.mkdir(exist_ok=True)
+    entry(h3).rename(moved)
+    (root / h1[:3] / f"{h1}.lock").write_text("{}")
+    (root / h1[:3] / f"{h1}.0123456789abcdef.tmp").write_text("")
+    (root / "notes.txt").write_text("hi")
+    (root / h1[:3] / "stray.json").write_text("{}")
+
+    codes = _codes(cache)
+    assert (
+        codes
+        == {
+            f"{h1[:3]}/{h1}.json": "content-mismatch",
+            f"{text[:3]}/{text}.txt": "blob-mismatch",
+            f"{h2[:3]}/{h2}.json": "blob-invalid",  # it refers to the damaged text
+            f"000/{'0' * 64}.json": "key-mismatch",
+            f"{h1[:3]}/{h1}.lock": "leftover-lock",
+            f"{h1[:3]}/{h1}.0123456789abcdef.tmp": "leftover-temp",
+            "notes.txt": "unexpected-file",
+            f"{h1[:3]}/stray.json": "unexpected-file",
+        }
+    )
+    (root / text[:3] / f"{text}.txt").unlink()
+    assert _codes(cache)[f"{h2[:3]}/{h2}.json"] == "blob-missing"
+
+
+READ_ERRORS = sorted((Path(__file__).parents[2] / "spec" / "vectors" / "read-errors").iterdir())
+
+
+@pytest.mark.parametrize("folder", READ_ERRORS, ids=[p.name for p in READ_ERRORS])
+def test_verify_finds_every_read_error(folder: Path) -> None:
+    case = json.loads((folder / "case.json").read_text())
+    limits = case.get("limits", {})
+    cache = Cache(
+        folder / "cache",
+        mode="replay",
+        max_entry_bytes=limits.get("entryBytes", 1024 * 1024),
+        max_blob_bytes=limits.get("blobBytes", 16 * 1024 * 1024),
+    )
+    try:
+        problems = cache.verify()
+    except FormatError as e:  # the folder itself isn't a cache it can read
+        assert e.code == case["expectedErrorCode"] in ("not-a-cache", "unsupported-format")
+        return
+    assert case["expectedErrorCode"] in {p.code for p in problems}, problems
