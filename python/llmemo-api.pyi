@@ -18,11 +18,15 @@ class BackendError(LlmemoError):
 
 class Cache:
     """A record-and-replay cache for LLM calls."""
-    spend_limit: SpendLimit | None
-    stats: Stats
     def __init__(self, store: str | os.PathLike[str] | Store, *, mode: Mode, failures: Failures = 'discard', spend_limit: float | SpendLimit | None = None, tags: Mapping[str, str] | None = None, recorded_by: str | None = None, code_version: str | None = None, before_record: Callable[[CallInfo], None] | None = None, after_record: Callable[[Result], None] | None = None, on_entry_used: Callable[[Result], None] | None = None, ledger: Ledger | None = None, log_calls: bool | LogCalls | Callable[[str], None] = False, max_entry_bytes: int = 1048576, max_blob_bytes: int = 16777216) -> None: ...
     @property
     def mode(self) -> Mode: ...
+    @property
+    def spend_limit(self) -> SpendLimit | None: ...
+    @property
+    def stats(self) -> Stats: ...
+    def reset_stats(self) -> None:
+        """Set the running totals back to zero."""
     def call(self, request: object, fn: Callable[[Any], object], *, label: str | None = None, variant: str | None = None, attempt: int = 0, tags: Mapping[str, str] | None = None, extra: Mapping[str, Any] | None = None, refresh: bool = False) -> Result:
         """Return the cached reply for this key, or call `fn(request)` and record it (A2)."""
     async def acall(self, request: object, fn: Callable[[Any], Awaitable[object]], *, label: str | None = None, variant: str | None = None, attempt: int = 0, tags: Mapping[str, str] | None = None, extra: Mapping[str, Any] | None = None, refresh: bool = False) -> Result:
@@ -71,9 +75,6 @@ class ClaudeCli:
     """Calls `claude -p` headless, with no tools, MCP servers, settings, slash commands, or
     saved session, so the reply depends only on the request (A10).
     """
-    executable: str
-    timeout_s: float | None
-    billing: str | None
     def __init__(self, *, executable: str = 'claude', timeout_s: float | None = 600, billing: str | None = None) -> None: ...
     @staticmethod
     def request(model: str, prompt: str | Sequence[str], *, system: str | Sequence[str], json_schema: Mapping[str, Any] | None = None, effort: str | None = None) -> dict[str, Any]:
@@ -130,8 +131,9 @@ Failures = Literal['discard', 'save', 'replay']
 
 class FileStore:
     """A cache in a folder, laid out as in spec §7: `<root>/<3 hex>/<hash>.<ext>`."""
-    root: Path
     def __init__(self, root: str | os.PathLike[str], *, lock_refresh_s: float = 10.0, lock_stale_s: float = 60.0, poll_s: float = 0.2, memory: bool = False) -> None: ...
+    @property
+    def root(self) -> Path: ...
     def open(self, create: bool) -> None: ...
     def read_entry(self, ref: EntryRef, limit: int) -> bytes | None: ...
     def entry_exists(self, ref: EntryRef) -> bool: ...
@@ -154,13 +156,19 @@ class FormatError(LlmemoError, ValueError):
 
 class Ledger:
     """Appends paid calls to `<root>/<branch>/<developer>.jsonl` (spec §10)."""
-    root: Path
-    branch: str | None
-    developer: str | None
-    session: str | None
-    run: str
-    path: Path
     def __init__(self, root: str | os.PathLike[str] | None = None, *, branch: str | None = None, developer: str | None = None, session: str | None = None, run: str | None = None) -> None: ...
+    @property
+    def root(self) -> Path: ...
+    @property
+    def branch(self) -> str: ...
+    @property
+    def developer(self) -> str: ...
+    @property
+    def session(self) -> str | None: ...
+    @property
+    def run(self) -> str: ...
+    @property
+    def path(self) -> Path: ...
     def append(self, row: dict[str, Any]) -> None:
         """Add `ledgerFormat`, `session`, and `run`, check the row, and append it (§10.3)."""
     def record_call(self, *, entry_id: str, attempt: int, cost_usd: float, at: str, by: str, label: str | None = None, variant: str | None = None, model: str | None = None, billing: str | None = None, code_version: str | None = None, duplicate: bool = False) -> None:
@@ -202,9 +210,6 @@ class OpenRouter:
     """Calls OpenRouter's HTTP API (A10). The API key is read from the environment
     variable `api_key_env` when a call is made, so replaying needs no key.
     """
-    api_key_env: str
-    base_url: str
-    timeout_s: float
     dtype: Literal['f64', 'f32']
     def __init__(self, *, api_key_env: str = 'OPENROUTER_API_KEY', base_url: str = 'https://openrouter.ai/api/v1', timeout_s: float = 120, float32: bool = False) -> None: ...
     @staticmethod
@@ -265,9 +270,11 @@ class SpendLimit:
     """Stops backend calls once a run has spent `usd` (M6). Share one across caches to
     limit them together.
     """
-    usd: float
-    spent_usd: float
     def __init__(self, usd: float) -> None: ...
+    @property
+    def usd(self) -> float: ...
+    @property
+    def spent_usd(self) -> float: ...
     def check(self) -> None: ...
     def charge(self, cost_usd: float | None) -> bool:
         """Add a call's cost. Returns False if the cost was unknown."""

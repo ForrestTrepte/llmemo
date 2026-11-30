@@ -311,14 +311,14 @@ class ClaudeCli:
         timeout_s: float | None = 600,
         billing: str | None = None,
     ) -> None:
-        self.executable = executable
-        self.timeout_s = timeout_s
-        self.billing = billing
+        self._executable = executable
+        self._timeout_s = timeout_s
+        self._billing = billing
         self._version: str | None = None
         self._version_lock = threading.Lock()
 
     def __repr__(self) -> str:
-        return f"ClaudeCli(executable={self.executable!r})"
+        return f"ClaudeCli(executable={self._executable!r})"
 
     @staticmethod
     def request(
@@ -359,11 +359,11 @@ class ClaudeCli:
                     capture_output=True,
                     cwd=cwd,
                     env=self._env(),
-                    timeout=self.timeout_s,
+                    timeout=self._timeout_s,
                     check=False,
                 )
             except subprocess.TimeoutExpired:
-                raise BackendError("timeout", f"claude -p took over {self.timeout_s} s") from None
+                raise BackendError("timeout", f"claude -p took over {self._timeout_s} s") from None
         return self._parse(request, done.returncode, done.stdout, done.stderr)
 
     async def acall(self, request: Any) -> Reply:
@@ -380,11 +380,11 @@ class ClaudeCli:
                 env=self._env(),
             )
             try:
-                stdout, stderr = await asyncio.wait_for(proc.communicate(stdin), self.timeout_s)
+                stdout, stderr = await asyncio.wait_for(proc.communicate(stdin), self._timeout_s)
             except TimeoutError:
                 proc.kill()
                 await proc.wait()
-                raise BackendError("timeout", f"claude -p took over {self.timeout_s} s") from None
+                raise BackendError("timeout", f"claude -p took over {self._timeout_s} s") from None
             except BaseException:
                 proc.kill()
                 await proc.wait()
@@ -414,11 +414,11 @@ class ClaudeCli:
                     capture_output=True,
                     cwd=cwd,
                     env=self._env(),
-                    timeout=self.timeout_s,
+                    timeout=self._timeout_s,
                     check=False,
                 )
             except subprocess.TimeoutExpired:
-                log.warning("llmemo: the usage probe took over %s s", self.timeout_s)
+                log.warning("llmemo: the usage probe took over %s s", self._timeout_s)
                 return None
         return _parse_usage(done.stdout, done.returncode, at)
 
@@ -440,7 +440,7 @@ class ClaudeCli:
             if self._version is None:
                 try:
                     out = subprocess.run(
-                        [self.executable, "--version"],
+                        [self._executable, "--version"],
                         capture_output=True,
                         text=True,
                         env=self._env(),
@@ -457,7 +457,7 @@ class ClaudeCli:
     def _prepare(self, request: Any, output_format: str = "json") -> tuple[list[str], bytes]:
         _check(request)
         args = [
-            self.executable,
+            self._executable,
             "-p",
             "--model",
             request["model"],
@@ -518,7 +518,7 @@ class ClaudeCli:
         usage = out.get("usage")
         cost = out.get("total_cost_usd")
         served_model, served_by = _served(request["model"], out.get("modelUsage"))
-        billing = self.billing
+        billing = self._billing
         if billing is None:
             billing = "api" if self._env().get("ANTHROPIC_API_KEY") else "subscription"
         return Reply(

@@ -382,7 +382,10 @@ def test_stats() -> None:
     assert cache.stats.by_model()["fake-1"].calls == 3
     combined = Stats.from_json(cache.stats.to_json()) + cache.stats
     assert combined.total.calls == 6
-    cache.stats.reset()
+    snapshot = cache.stats
+    cache.call(REQUEST, Counter(cost=0.5), label="b")
+    assert snapshot.total.calls == 3 and cache.stats.total.calls == 4  # a snapshot
+    cache.reset_stats()
     assert cache.stats.total.calls == 0
 
 

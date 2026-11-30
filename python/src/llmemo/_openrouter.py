@@ -82,13 +82,13 @@ class OpenRouter:
         timeout_s: float = 120,
         float32: bool = False,
     ) -> None:
-        self.api_key_env = api_key_env
-        self.base_url: str = base_url.rstrip("/")
-        self.timeout_s = timeout_s
+        self._api_key_env = api_key_env
+        self._base_url: str = base_url.rstrip("/")
+        self._timeout_s = timeout_s
         self.dtype: Literal["f64", "f32"] = "f32" if float32 else "f64"
 
     def __repr__(self) -> str:
-        return f"OpenRouter(base_url={self.base_url!r})"
+        return f"OpenRouter(base_url={self._base_url!r})"
 
     @staticmethod
     def chat_request(body: Mapping[str, Any]) -> dict[str, Any]:
@@ -135,21 +135,21 @@ class OpenRouter:
     # Steps ------------------------------------------------------------------------------
 
     def _key(self) -> str:
-        key = os.environ.get(self.api_key_env)
+        key = os.environ.get(self._api_key_env)
         if not key:
-            raise RuntimeError(f"OpenRouter needs an API key in the {self.api_key_env} variable")
+            raise RuntimeError(f"OpenRouter needs an API key in the {self._api_key_env} variable")
         return key
 
     def _send(self, method: str, path: str, body: object) -> dict[str, Any]:
         key = self._key()
         req = urllib.request.Request(
-            f"{self.base_url}/{path}",
+            f"{self._base_url}/{path}",
             method=method,
             data=None if body is None else json.dumps(body, ensure_ascii=False).encode(),
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+            with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:
                 data = resp.read()
         except urllib.error.HTTPError as e:
             status = e.code
@@ -160,10 +160,10 @@ class OpenRouter:
             message = f"HTTP {status} from OpenRouter" + (f": {detail}" if detail else "")
             raise BackendError("http", message, http_status=status) from None
         except TimeoutError:
-            raise BackendError("timeout", f"OpenRouter took over {self.timeout_s} s") from None
+            raise BackendError("timeout", f"OpenRouter took over {self._timeout_s} s") from None
         except urllib.error.URLError as e:
             if isinstance(e.reason, TimeoutError):
-                raise BackendError("timeout", f"OpenRouter took over {self.timeout_s} s") from None
+                raise BackendError("timeout", f"OpenRouter took over {self._timeout_s} s") from None
             raise BackendError(
                 "network", f"can't reach OpenRouter: {type(e.reason).__name__}"
             ) from None

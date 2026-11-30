@@ -177,8 +177,8 @@ class Ledger:
             if top is None:
                 raise ValueError("Ledger() needs a root folder outside a git repository")
             root = Path(top) / DEFAULT_FOLDER
-        self.root = Path(root)
-        where = _existing(self.root)
+        self._root = Path(root)
+        where = _existing(self._root)
         if branch is None:
             branch = _git(where, "symbolic-ref", "--short", "-q", "HEAD") or "no-branch"
         if developer is None:
@@ -189,36 +189,68 @@ class Ledger:
                 or os.environ.get("GITHUB_USER")
                 or "unknown"
             )
-        self.branch = branch
-        self.developer = developer
-        self.session: str | None = (
+        self._branch = branch
+        self._developer = developer
+        self._session: str | None = (
             session if session is not None else os.environ.get("CLAUDE_CODE_SESSION_ID")
         )
-        self.run: str = run if run is not None else _run_id()
-        self.path: Path = self.root / ledger_relpath(branch, developer)
+        self._run: str = run if run is not None else _run_id()
+        self._path: Path = self._root / ledger_relpath(branch, developer)
         self._mutex = threading.Lock()
 
+    @property
+    def root(self) -> Path:
+        """The folder that holds every branch's ledgers."""
+        return self._root
+
+    @property
+    def branch(self) -> str:
+        """The branch this ledger records, which names its folder."""
+        return self._branch
+
+    @property
+    def developer(self) -> str:
+        """The developer this ledger records, which names its file."""
+        return self._developer
+
+    @property
+    def session(self) -> str | None:
+        """Copied into each row as `session`, if set."""
+        return self._session
+
+    @property
+    def run(self) -> str:
+        """Copied into each row as `run`."""
+        return self._run
+
+    @property
+    def path(self) -> Path:
+        """The file rows are appended to: `<root>/<branch>/<developer>.jsonl`."""
+        return self._path
+
     def __repr__(self) -> str:
-        return f"Ledger({str(self.path)!r})"
+        return f"Ledger({str(self._path)!r})"
 
     def append(self, row: dict[str, Any]) -> None:
         """Add `ledgerFormat`, `session`, and `run`, check the row, and append it (§10.3)."""
         full: dict[str, Any] = {"ledgerFormat": LEDGER_FORMAT, **row}
-        if self.session:
-            full.setdefault("session", self.session)
-        full.setdefault("run", self.run)
+        if self._session:
+            full.setdefault("session", self._session)
+        full.setdefault("run", self._run)
         if not check_row(full):
             raise ValueError(f"unknown ledger row kind {full.get('kind')!r}")
         line = canonical_bytes(full) + b"\n"
         with self._mutex:
-            if not self.root.exists():
-                self.root.mkdir(parents=True, exist_ok=True)
+            if not self._root.exists():
+                self._root.mkdir(parents=True, exist_ok=True)
                 with contextlib.suppress(FileExistsError):
-                    fd = os.open(self.root / ".gitattributes", os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+                    fd = os.open(
+                        self._root / ".gitattributes", os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                    )
                     with os.fdopen(fd, "wb") as f:
                         f.write(GITATTRIBUTES)
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(self._path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
             try:
                 os.write(fd, line)  # one write, so parallel appenders don't interleave
             finally:

@@ -203,7 +203,7 @@ class FileStore:
     ) -> None:
         if lock_stale_s < 3 * lock_refresh_s:
             raise ValueError("lock_stale_s must be several times lock_refresh_s (spec §7.3)")
-        self.root = Path(root)
+        self._root = Path(root)
         self._lock_refresh_s = lock_refresh_s
         self._lock_stale_s = lock_stale_s
         self._poll_s = poll_s
@@ -213,38 +213,43 @@ class FileStore:
         self._wake = threading.Condition(self._mutex)
         self._refresher: threading.Thread | None = None
 
+    @property
+    def root(self) -> Path:
+        """The cache folder."""
+        return self._root
+
     def __repr__(self) -> str:
-        return f"FileStore({str(self.root)!r})"
+        return f"FileStore({str(self._root)!r})"
 
     def _path(self, name: str) -> Path:
-        return self.root / in_prefix_folder(name)
+        return self._root / in_prefix_folder(name)
 
     # Opening ----------------------------------------------------------------------------
 
     @_no_paths("open")
     def open(self, create: bool) -> None:
-        marker = self.root / "llmemo.json"
+        marker = self._root / "llmemo.json"
         if not marker.exists() and create:
             # Files another process may have written while creating this cache at the same
             # time. Every step below succeeds if its file exists, so finishing is safe.
-            others = [p.name for p in self.root.iterdir()] if self.root.exists() else []
+            others = [p.name for p in self._root.iterdir()] if self._root.exists() else []
             if any(not _creating.fullmatch(name) for name in others):
                 raise FormatError(
                     "not-a-cache",
-                    f"{self.root} isn't empty and has no llmemo.json, so llmemo won't write there",
+                    f"{self._root} isn't empty and has no llmemo.json, so llmemo won't write there",
                 )
-            self.root.mkdir(parents=True, exist_ok=True)
+            self._root.mkdir(parents=True, exist_ok=True)
             for name, data in ((".gitattributes", GITATTRIBUTES), (".gitignore", GITIGNORE)):
                 with contextlib.suppress(FileExistsError):
-                    _write_new(self.root / name, data)
+                    _write_new(self._root / name, data)
             # The marker goes last, so a cache with a marker is complete.
             self._link_new(
-                self.root, "llmemo.json", json_file_bytes({"layoutFormat": LAYOUT_FORMAT})
+                self._root, "llmemo.json", json_file_bytes({"layoutFormat": LAYOUT_FORMAT})
             )
-        if not create and not self.root.exists():
+        if not create and not self._root.exists():
             return  # spec §7.1: before the first recording, every lookup is a miss
         if not marker.is_file():
-            raise FormatError("not-a-cache", f"{self.root} has no llmemo.json")
+            raise FormatError("not-a-cache", f"{self._root} has no llmemo.json")
         info = parse_json(_read_limited(marker, 64 * 1024))
         if not isinstance(info, dict) or type(info.get("layoutFormat")) is not int:
             raise FormatError("schema", f"{marker} has no layoutFormat")
@@ -291,7 +296,7 @@ class FileStore:
                 if match and (failures or match[2] is None):
                     yield EntryRef(KeyHash(match[1]), match[2])
         except OSError as e:
-            raise _os_error("list the entries", self.root, e) from None
+            raise _os_error("list the entries", self._root, e) from None
 
     # Text and vector files ---------------------------------------------------------------
 
@@ -312,15 +317,15 @@ class FileStore:
                 if _BLOB_NAME.fullmatch(name):
                     yield name
         except OSError as e:
-            raise _os_error("list the text and vector files", self.root, e) from None
+            raise _os_error("list the text and vector files", self._root, e) from None
 
     # Files --------------------------------------------------------------------------------
 
     def _listed(self) -> Iterator[str]:
         """The names in each prefix folder that belong there, sorted, one folder at a time."""
-        if not self.root.is_dir():
+        if not self._root.is_dir():
             return
-        for folder in sorted(p for p in self.root.iterdir() if _prefix.fullmatch(p.name)):
+        for folder in sorted(p for p in self._root.iterdir() if _prefix.fullmatch(p.name)):
             with contextlib.suppress(FileNotFoundError):
                 names = sorted(p.name for p in folder.iterdir() if p.name.startswith(folder.name))
                 yield from names
@@ -358,7 +363,7 @@ class FileStore:
         except OSError as e:
             if e.errno in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.EMLINK):
                 raise LlmemoError(
-                    f"llmemo needs hard links to publish files safely, and the cache {self.root}"
+                    f"llmemo needs hard links to publish files safely, and the cache {self._root}"
                     f" is on a file system that doesn't support them ({e.strerror}). Put the"
                     " cache on a local disk (spec §7.2)."
                 ) from None
@@ -412,7 +417,7 @@ class FileStore:
                 with contextlib.suppress(OSError):
                     os.link(tmp, path)
                 return False
-            log.warning("llmemo: took over an abandoned lock in the cache %s", self.root)
+            log.warning("llmemo: took over an abandoned lock in the cache %s", self._root)
             return True
         finally:
             tmp.unlink(missing_ok=True)
@@ -434,7 +439,7 @@ class FileStore:
         else:
             log.warning(
                 "llmemo: lost a lock in the cache %s while holding it; was it taken over?",
-                self.root,
+                self._root,
             )
 
     def _start_refresher(self) -> None:
@@ -465,9 +470,9 @@ class FileStore:
         records, or text and vector files, as (path relative to the root, code, message).
         Locks, temporary files, and files llmemo doesn't write."""
         out: list[tuple[str, str, str]] = []
-        if not self.root.is_dir():
+        if not self._root.is_dir():
             return out
-        for path in sorted(self.root.iterdir()):
+        for path in sorted(self._root.iterdir()):
             if not (path.is_dir() and _prefix.fullmatch(path.name)):
                 if _root_temp.fullmatch(path.name):
                     out.append((path.name, "leftover-temp", "left by a writer creating the cache"))
@@ -494,7 +499,7 @@ class FileStore:
         """
         removed = 0
         now = time.time()
-        for path in self.root.glob("[0-9a-f][0-9a-f][0-9a-f]/*"):
+        for path in self._root.glob("[0-9a-f][0-9a-f][0-9a-f]/*"):
             if path.suffix not in (".tmp", ".lock"):
                 continue
             limit = older_than_s if path.suffix == ".tmp" else self._lock_stale_s

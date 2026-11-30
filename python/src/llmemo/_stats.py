@@ -154,17 +154,27 @@ class SpendLimit:
     def __init__(self, usd: float) -> None:
         if not usd >= 0:
             raise ValueError("the spending limit must be a non-negative number of US dollars")
-        self.usd = usd
-        self.spent_usd = 0.0
+        self._usd = usd
+        self._spent_usd = 0.0
         self._warned_unknown_cost = False
         self._mutex = threading.Lock()
 
+    @property
+    def usd(self) -> float:
+        """The limit, in US dollars."""
+        return self._usd
+
+    @property
+    def spent_usd(self) -> float:
+        """What calls charged to this limit have reported spending so far."""
+        return self._spent_usd
+
     def check(self) -> None:
         with self._mutex:
-            if self.spent_usd >= self.usd:
+            if self._spent_usd >= self._usd:
                 raise SpendLimitExceeded(
                     f"llmemo stopped before calling the backend: this run has spent"
-                    f" ${self.spent_usd:.4f}, and its limit is ${self.usd:.4f}"
+                    f" ${self._spent_usd:.4f}, and its limit is ${self._usd:.4f}"
                 )
 
     def charge(self, cost_usd: float | None) -> bool:
@@ -172,8 +182,8 @@ class SpendLimit:
         with self._mutex:
             if cost_usd is None:
                 return False
-            self.spent_usd += cost_usd
+            self._spent_usd += cost_usd
             return True
 
     def __repr__(self) -> str:
-        return f"SpendLimit(usd={self.usd}, spent_usd={self.spent_usd})"
+        return f"SpendLimit(usd={self._usd}, spent_usd={self._spent_usd})"
