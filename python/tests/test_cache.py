@@ -782,35 +782,15 @@ def _as_format_1(path: Path) -> None:
     path.write_text(json.dumps(entry, indent=2, sort_keys=True) + "\n")
 
 
-def test_convert_format_1(tmp_path: Path) -> None:
-    from llmemo import convert_format_1
-
+def test_format_1_is_refused_with_a_hint(tmp_path: Path) -> None:
+    """§5.5: readers refuse entryFormat 1, and the error says how to convert it."""
     root = tmp_path / "c"
-    cache = Cache(root, mode="record", failures="save")
-    cache.call(REQUEST, lambda r: "line 1\nline 2", label="greet")
-    with pytest.raises(BackendError):
-        cache.call({"n": 2}, failing)
+    Cache(root, mode="record").call(REQUEST, lambda r: "line 1\nline 2", label="greet")
     for path in root.glob("*/*.json"):
         _as_format_1(path)
-    replay = Cache(root, mode="replay")
     with pytest.raises(FormatError) as e:
-        replay.call(REQUEST, no_call, label="greet")
-    assert e.value.code == "unsupported-format" and "convert_format_1" in str(e.value)
-
-    with pytest.warns(DeprecationWarning, match="0.4.0"):
-        assert convert_format_1(root) == 2  # the entry and the failure record
-    old = get_key_hash_of_request(REQUEST, label="greet")  # format 1's entry ID
-    result = replay.call(REQUEST, no_call, label="greet")
-    assert result.reply == "line 1\nline 2" and result.entry_id == old  # the ID didn't change
-    found = replay.find(old)  # so an old ledger row still finds its entry
-    assert found is not None and found.failure_id is None
-    [record] = [e for e in replay.entries(failures=True) if e.failure_id]
-    assert record.entry_id not in (
-        old,
-        get_key_hash_of_request({"n": 2}),
-    )  # failure records get random IDs
-    with pytest.warns(DeprecationWarning):
-        assert convert_format_1(replay) == 0  # already converted
+        Cache(root, mode="replay").call(REQUEST, no_call, label="greet")
+    assert e.value.code == "unsupported-format" and "llmemo 0.3's convert_format_1" in str(e.value)
 
 
 def test_missing_text_file_isnt_named() -> None:
