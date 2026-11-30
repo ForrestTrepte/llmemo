@@ -148,11 +148,11 @@ class Entry:
     """
 
     def __init__(self, ref: EntryRef, stored: Stored, load: Callable[[str], bytes]) -> None:
-        self.entry_id = stored.entry_id
+        self.entry_id: str = stored.entry_id
         """The entry's ID (K11, spec §5.5)."""
         self.meta: dict[str, Any] = stored.meta
-        self.is_error = stored.content_name == "error"
-        self.failure_id = ref.failure_id
+        self.is_error: bool = stored.content_name == "error"
+        self.failure_id: str | None = ref.failure_id
         """For a failure record (spec §5.3), its failure ID. None for an entry."""
         self._ref = ref
         self._stored = stored
@@ -296,11 +296,11 @@ class Cache:
         self.store: Store = store if not isinstance(store, (str, os.PathLike)) else FileStore(store)
         self.mode: Mode = mode
         self.failures: Failures = failures
-        self.spend_limit = (
+        self.spend_limit: SpendLimit | None = (
             SpendLimit(spend_limit) if isinstance(spend_limit, (int, float)) else spend_limit
         )
-        self.tags = dict(tags or {})
-        self.recorded_by = recorded_by if recorded_by is not None else default_recorded_by()
+        self.tags: dict[str, str] = dict(tags or {})
+        self.recorded_by: str = recorded_by if recorded_by is not None else default_recorded_by()
         self.code_version = code_version
         self.before_record = before_record
         self.after_record = after_record

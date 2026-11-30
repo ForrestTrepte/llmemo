@@ -83,7 +83,7 @@ class OpenRouter:
         float32: bool = False,
     ) -> None:
         self.api_key_env = api_key_env
-        self.base_url = base_url.rstrip("/")
+        self.base_url: str = base_url.rstrip("/")
         self.timeout_s = timeout_s
         self.dtype: Literal["f64", "f32"] = "f32" if float32 else "f64"
 

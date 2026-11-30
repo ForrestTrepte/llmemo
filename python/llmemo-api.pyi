@@ -5,6 +5,11 @@
 
 class BackendError(LlmemoError):
     """A backend call failed without a reply: a timeout, network or HTTP error, or crash."""
+    kind: str
+    message: str
+    http_status: int | None
+    exit_code: int | None
+    details: Any
     def __init__(self, kind: str, message: str, *, http_status: int | None = None, exit_code: int | None = None, details: Any = None) -> None: ...
     def to_json(self) -> dict[str, Any]:
         """The error object of spec §5.3."""
@@ -13,6 +18,20 @@ class BackendError(LlmemoError):
 
 class Cache:
     """A record-and-replay cache for LLM calls."""
+    store: Store
+    mode: Mode
+    failures: Failures
+    spend_limit: SpendLimit | None
+    tags: dict[str, str]
+    recorded_by: str
+    code_version: str | None
+    before_record: Callable[[CallInfo], None] | None
+    after_record: Callable[[Result], None] | None
+    on_entry_used: Callable[[Result], None] | None
+    ledger: Ledger | None
+    max_entry_bytes: int
+    max_blob_bytes: int
+    stats: Stats
     def __init__(self, store: str | os.PathLike[str] | Store, *, mode: Mode, failures: Failures = 'discard', spend_limit: float | SpendLimit | None = None, tags: Mapping[str, str] | None = None, recorded_by: str | None = None, code_version: str | None = None, before_record: Callable[[CallInfo], None] | None = None, after_record: Callable[[Result], None] | None = None, on_entry_used: Callable[[Result], None] | None = None, ledger: Ledger | None = None, log_calls: bool | LogCalls | Callable[[str], None] = False, max_entry_bytes: int = 1048576, max_blob_bytes: int = 16777216) -> None: ...
     def call(self, request: object, fn: Callable[[Any], object], *, label: str | None = None, variant: str | None = None, attempt: int = 0, tags: Mapping[str, str] | None = None, extra: Mapping[str, Any] | None = None, refresh: bool = False) -> Result:
         """Return the cached reply for this key, or call `fn(request)` and record it (A2)."""
@@ -42,6 +61,10 @@ class CacheMiss(LlmemoError):
     """A lookup missed in replay mode (M2). The message names the call by label, variant,
     and attempt, never by key hash, since CI logs may be public (K11).
     """
+    missing_folder: str | None
+    label: str | None
+    variant: str | None
+    attempt: int
     def __init__(self, label: str | None, variant: str | None, attempt: int, *, missing_folder: str | None = None) -> None: ...
 
 @dataclass(frozen=True)
@@ -58,6 +81,9 @@ class ClaudeCli:
     """Calls `claude -p` headless, with no tools, MCP servers, settings, slash commands, or
     saved session, so the reply depends only on the request (A10).
     """
+    executable: str
+    timeout_s: float | None
+    billing: str | None
     def __init__(self, *, executable: str = 'claude', timeout_s: float | None = 600, billing: str | None = None) -> None: ...
     @staticmethod
     def request(model: str, prompt: str | Sequence[str], *, system: str | Sequence[str], json_schema: Mapping[str, Any] | None = None, effort: str | None = None) -> dict[str, Any]:
@@ -88,6 +114,12 @@ class Entry:
     """One entry in a cache, as `Cache.entries()` and `Cache.find()` return it. Don't
     construct one: its constructor takes private types that may change in any release.
     """
+    entry_id: str
+    """The entry's ID (K11, spec §5.5)."""
+    meta: dict[str, Any]
+    is_error: bool
+    failure_id: str | None
+    """For a failure record (spec §5.3), its failure ID. None for an entry."""
     def __init__(self, ref: EntryRef, stored: Stored, load: Callable[[str], bytes]) -> None: ...
     @cached_property
     def key(self) -> dict[str, Any]: ...
@@ -108,6 +140,10 @@ Failures = Literal['discard', 'save', 'replay']
 
 class FileStore:
     """A cache in a folder, laid out as in spec §7: `<root>/<3 hex>/<hash>.<ext>`."""
+    root: Path
+    lock_refresh_s: float
+    lock_stale_s: float
+    poll_s: float
     def __init__(self, root: str | os.PathLike[str], *, lock_refresh_s: float = 10.0, lock_stale_s: float = 60.0, poll_s: float = 0.2, memory: bool = False) -> None: ...
     def open(self, create: bool) -> None: ...
     def read_entry(self, ref: EntryRef, limit: int) -> bytes | None: ...
@@ -126,10 +162,17 @@ class FileStore:
 
 class FormatError(LlmemoError, ValueError):
     """A key or value breaks the format, or the cache is damaged (spec §8)."""
+    code: str
     def __init__(self, code: str, message: str) -> None: ...
 
 class Ledger:
     """Appends paid calls to `<root>/<branch>/<developer>.jsonl` (spec §10)."""
+    root: Path
+    branch: str | None
+    developer: str | None
+    session: str | None
+    run: str
+    path: Path
     def __init__(self, root: str | os.PathLike[str] | None = None, *, branch: str | None = None, developer: str | None = None, session: str | None = None, run: str | None = None) -> None: ...
     def append(self, row: dict[str, Any]) -> None:
         """Add `ledgerFormat`, `session`, and `run`, check the row, and append it (§10.3)."""
@@ -172,6 +215,10 @@ class OpenRouter:
     """Calls OpenRouter's HTTP API (A10). The API key is read from the environment
     variable `api_key_env` when a call is made, so replaying needs no key.
     """
+    api_key_env: str
+    base_url: str
+    timeout_s: float
+    dtype: Literal['f64', 'f32']
     def __init__(self, *, api_key_env: str = 'OPENROUTER_API_KEY', base_url: str = 'https://openrouter.ai/api/v1', timeout_s: float = 120, float32: bool = False) -> None: ...
     @staticmethod
     def chat_request(body: Mapping[str, Any]) -> dict[str, Any]:
@@ -199,6 +246,8 @@ class Problem:
 
 class ReplayedError(BackendError):
     """A hit on an error entry (spec §5.3): the stored failure, raised again on purpose."""
+    entry_id: str
+    error: dict[str, Any]
     def __init__(self, entry_id: str, error: dict[str, Any]) -> None: ...
 
 @dataclass(frozen=True)
@@ -229,6 +278,9 @@ class SpendLimit:
     """Stops backend calls once a run has spent `usd` (M6). Share one across caches to
     limit them together.
     """
+    usd: float
+    spent_usd: float
+    warned_unknown_cost: bool
     def __init__(self, usd: float) -> None: ...
     def check(self) -> None: ...
     def charge(self, cost_usd: float | None) -> bool:
@@ -323,6 +375,8 @@ class Usage:
 
 class UsageLimitReached(BackendError):
     """The account's usage limit refused the call (kind `usage-limit`, spec §5.3)."""
+    resets_at: datetime | None
+    limit_type: str | None
     def __init__(self, message: str, *, resets_at: datetime | None = None, limit_type: str | None = None, http_status: int | None = None, exit_code: int | None = None) -> None: ...
 
 @dataclass(frozen=True)
@@ -351,10 +405,10 @@ class UsageWindow:
 
 class Vector:
     """Marks an array of numbers in a reply to be stored as a binary file (S12, spec §4.5)."""
+    values: tuple[float, ...]
+    dtype: Literal['f64', 'f32']
     def __init__(self, values: Iterable[float], dtype: Literal['f64', 'f32'] = 'f64') -> None: ...
     def to_bytes(self) -> bytes: ...
-    dtype: ...
-    values: ...
 
 @deprecated('llmemo.convert_format_1 converts caches written by llmemo 0.2 or earlier, and will be removed in 0.4.0')
 def convert_format_1(cache: Cache | str | os.PathLike[str]) -> int:

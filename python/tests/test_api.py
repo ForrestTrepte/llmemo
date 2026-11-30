@@ -11,10 +11,12 @@ After changing the public API on purpose, regenerate it from python/:
 
 from __future__ import annotations
 
+import ast
 import dataclasses
 import functools
 import inspect
 import sys
+import textwrap
 import types
 import typing
 from pathlib import Path
@@ -110,6 +112,66 @@ def _annotation(fn: Any) -> str:
     return f" -> {_Raw(ret)!r}" if ret is not None else ""
 
 
+def _attribute_type(value: ast.expr, params: dict[str, str]) -> str:
+    """A best guess at the type of `self.x = value`, for an assignment with no annotation."""
+    if isinstance(value, ast.Name) and value.id in params:
+        return params[value.id]  # self.x = x: the parameter's annotation
+    if isinstance(value, ast.Constant) and value.value is not None:
+        return type(value.value).__name__
+    if (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id[0].isupper()
+    ):
+        return value.func.id  # self.x = SomeClass(...)
+    return "..."
+
+
+def _init_attributes(cls: type) -> list[str]:
+    """The public attributes `__init__` assigns to `self`, with their types and any
+    attribute docstring, in the order they're assigned.
+    """
+    init = vars(cls).get("__init__")
+    if init is None or getattr(cls, "_is_protocol", False):
+        return []
+    params = {
+        p.name: repr(_Raw(p.annotation))
+        for p in inspect.signature(init).parameters.values()
+        if p.annotation is not inspect.Parameter.empty
+    }
+    tree = ast.parse(textwrap.dedent(inspect.getsource(init)))
+    lines: list[str] = []
+    seen: set[str] = set()
+    statements = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)).body
+    for i, node in enumerate(statements):
+        target: ast.expr
+        if isinstance(node, ast.AnnAssign):
+            target, kind = node.target, ast.unparse(node.annotation)
+        elif isinstance(node, ast.Assign) and len(node.targets) == 1:
+            target, kind = node.targets[0], _attribute_type(node.value, params)
+        else:
+            continue
+        if not (
+            isinstance(target, ast.Attribute)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "self"
+            and not target.attr.startswith("_")
+            and target.attr not in seen
+        ):
+            continue
+        seen.add(target.attr)
+        lines.append(f"    {target.attr}: {kind}")
+        after = statements[i + 1] if i + 1 < len(statements) else None
+        if (
+            isinstance(after, ast.Expr)
+            and isinstance(after.value, ast.Constant)
+            and isinstance(after.value.value, str)
+        ):
+            doc = types.SimpleNamespace(__doc__=after.value.value)
+            lines.extend(_docstring(doc, "    "))
+    return lines
+
+
 def _class(name: str, cls: type) -> list[str]:
     bases = [b.__name__ for b in cls.__bases__ if b is not object]
     lines = _deprecated(cls, "")
@@ -135,6 +197,8 @@ def _class(name: str, cls: type) -> list[str]:
         for attr, ann in vars(cls).get("__annotations__", {}).items():
             if not attr.startswith("_"):
                 body.append(f"    {attr}: {_Raw(ann)!r}")
+        attributes = _init_attributes(cls)
+        body.extend(attributes)
         # A Protocol's __init__ is a placeholder that typing adds.
         if "__init__" in vars(cls) and not getattr(cls, "_is_protocol", False):
             body.extend(_function("__init__", vars(cls)["__init__"], "    "))
@@ -153,7 +217,8 @@ def _class(name: str, cls: type) -> list[str]:
         elif isinstance(member, classmethod):
             body.extend(_function(attr, member.__func__, "    ", "classmethod"))
         elif isinstance(member, types.MemberDescriptorType):  # from __slots__
-            body.append(f"    {attr}: ...")
+            if not any(line.startswith(f"    {attr}: ") for line in body):
+                body.append(f"    {attr}: ...")
         elif callable(member):
             body.extend(_function(attr, member, "    "))
         elif not dataclasses.is_dataclass(cls) and attr not in vars(cls).get("__annotations__", {}):

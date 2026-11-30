@@ -191,9 +191,11 @@ class Ledger:
             )
         self.branch = branch
         self.developer = developer
-        self.session = session if session is not None else os.environ.get("CLAUDE_CODE_SESSION_ID")
-        self.run = run if run is not None else _run_id()
-        self.path = self.root / ledger_relpath(branch, developer)
+        self.session: str | None = (
+            session if session is not None else os.environ.get("CLAUDE_CODE_SESSION_ID")
+        )
+        self.run: str = run if run is not None else _run_id()
+        self.path: Path = self.root / ledger_relpath(branch, developer)
         self._mutex = threading.Lock()
 
     def __repr__(self) -> str:
