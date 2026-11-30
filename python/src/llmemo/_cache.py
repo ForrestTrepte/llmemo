@@ -301,9 +301,9 @@ class Cache:
         self.spend_limit: SpendLimit | None = (
             SpendLimit(spend_limit) if isinstance(spend_limit, (int, float)) else spend_limit
         )
-        self.tags: dict[str, str] = dict(tags or {})
-        self.recorded_by: str = recorded_by if recorded_by is not None else default_recorded_by()
-        self.code_version = code_version
+        self._tags: dict[str, str] = dict(tags or {})
+        self._recorded_by: str = recorded_by if recorded_by is not None else default_recorded_by()
+        self._code_version = code_version
         self._before_record = before_record
         self._after_record = after_record
         self._on_entry_used = on_entry_used
@@ -551,7 +551,7 @@ class Cache:
         extra: Mapping[str, Any] | None,
     ) -> tuple[CallInfo, dict[str, Any], KeyHash]:
         key = make_key(request, attempt=attempt, label=label, variant=variant)
-        merged = {**self.tags, **(tags or {})}
+        merged = {**self._tags, **(tags or {})}
         for name, value in merged.items():
             if type(name) is not str or type(value) is not str:
                 raise TypeError(f"tags must map strings to strings, not {name!r}: {value!r}")
@@ -643,7 +643,7 @@ class Cache:
     def _meta(self, info: CallInfo, started: float, reply: Reply | None) -> dict[str, Any]:
         meta: dict[str, Any] = {
             "recordedAt": _now(),
-            "recordedBy": self.recorded_by,
+            "recordedBy": self._recorded_by,
             "latencyMs": round((time.monotonic() - started) * 1000),
         }
         if reply is not None:
@@ -657,8 +657,8 @@ class Cache:
                 "billing": reply.billing,
             }
             meta.update({k: v for k, v in optional.items() if v is not None})
-        if self.code_version is not None:
-            meta["codeVersion"] = self.code_version
+        if self._code_version is not None:
+            meta["codeVersion"] = self._code_version
         if info.tags:
             meta["tags"] = dict(info.tags)
         if info.extra:

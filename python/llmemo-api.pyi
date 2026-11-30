@@ -19,9 +19,6 @@ class BackendError(LlmemoError):
 class Cache:
     """A record-and-replay cache for LLM calls."""
     spend_limit: SpendLimit | None
-    tags: dict[str, str]
-    recorded_by: str
-    code_version: str | None
     stats: Stats
     def __init__(self, store: str | os.PathLike[str] | Store, *, mode: Mode, failures: Failures = 'discard', spend_limit: float | SpendLimit | None = None, tags: Mapping[str, str] | None = None, recorded_by: str | None = None, code_version: str | None = None, before_record: Callable[[CallInfo], None] | None = None, after_record: Callable[[Result], None] | None = None, on_entry_used: Callable[[Result], None] | None = None, ledger: Ledger | None = None, log_calls: bool | LogCalls | Callable[[str], None] = False, max_entry_bytes: int = 1048576, max_blob_bytes: int = 16777216) -> None: ...
     @property
