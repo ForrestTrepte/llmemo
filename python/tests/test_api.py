@@ -16,6 +16,7 @@ import functools
 import inspect
 import sys
 import types
+import typing
 from pathlib import Path
 from typing import Any
 
@@ -166,7 +167,9 @@ def render() -> str:
     blocks = []
     for name in sorted(llmemo.__all__):
         obj = getattr(llmemo, name)
-        if inspect.isclass(obj):
+        if typing.get_origin(obj) is not None:  # a type alias, such as Literal[...]
+            blocks.append([f"{name} = {_Raw(obj)!r}"])
+        elif inspect.isclass(obj):
             blocks.append(_class(name, obj))
         elif callable(obj):
             blocks.append(_function(name, obj, ""))

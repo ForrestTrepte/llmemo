@@ -545,6 +545,7 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-30 | The live probe test runs only with `LLMEMO_LIVE_PROBE=1` | A probe can't be recorded and replayed, so it would spend and add a ledger row on every local test run |
 | 2026-11-30 | The public API is listed in a generated, committed `python/llmemo-api.pyi`, and a test fails when it's out of date. It's in stub syntax for highlighting, outside mypy's files and excluded from ruff | API changes show in review diffs. A `.txt` would need editor settings to highlight, and a real stub next to the package would be read by type checkers |
 | 2026-11-30 | Every `Store` is implemented in llmemo (`FileStore`, `MemoryStore`). `Store` is exported only to type the `Cache` argument, and its methods take private types (`EntryRef`, `KeyHash`) that may change in any release. Revisit this if a user needs a custom store that doesn't belong in llmemo | Keeping key hashes inside the store (K11) is easier to check when every store is llmemo's own code, and no user has needed another store |
+| 2026-11-30 | `Mode`, `Failures`, and `LogCalls` (the `Literal` aliases for `Cache`'s options) are exported | Strict callers can annotate a variable they pass to `Cache(...)` |
 
 ## Open questions
 

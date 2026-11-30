@@ -102,6 +102,8 @@ class Entry:
     @cached_property
     def error(self) -> dict[str, Any] | None: ...
 
+Failures = Literal['discard', 'save', 'replay']
+
 class FileStore:
     """A cache in a folder, laid out as in spec §7: `<root>/<3 hex>/<hash>.<ext>`."""
     def __init__(self, root: str | os.PathLike[str], *, lock_refresh_s: float = 10.0, lock_stale_s: float = 60.0, poll_s: float = 0.2, memory: bool = False) -> None: ...
@@ -145,6 +147,8 @@ class LedgerFile:
 class LlmemoError(Exception):
     """Base class for every error llmemo raises."""
 
+LogCalls = Literal['all', 'misses']
+
 class MemoryStore:
     """A cache held in memory, for tests and short sessions (S10). Nothing is saved."""
     def __init__(self) -> None: ...
@@ -159,6 +163,8 @@ class MemoryStore:
     def blob_names(self) -> Iterator[str]: ...
     def try_lock(self, key_hash: KeyHash) -> bool: ...
     def unlock(self, key_hash: KeyHash) -> None: ...
+
+Mode = Literal['record', 'replay']
 
 class OpenRouter:
     """Calls OpenRouter's HTTP API (A10). The API key is read from the environment
