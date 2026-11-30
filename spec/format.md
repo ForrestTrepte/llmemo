@@ -119,8 +119,10 @@ guess and compare. So it isn't the ID that llmemo hands out. That's the **entry 
 (§5.5), which says nothing about the request. An implementation must not put a key hash
 in anything it hands out (results, hooks, ledger rows, log lines, error messages); only
 file names in the cache, and APIs named for the key hash, show it. The same goes for the
-names of text files (§4.4), whose hash can confirm a guess about a private text. An error
-about a damaged file may name it in a separate field, but not in its message.
+names of text files (§4.4), whose hash can confirm a guess about a private text, and for
+prefix folders, which are a hash's first digits. An error about a damaged file doesn't
+name it. Verify (§8) is the one place an implementation shows file names, since finding
+damaged files is its job.
 
 ### 3.3 Designing a request (guidance)
 
@@ -252,7 +254,6 @@ An entry file holds one object with these members, and no others:
 |---|---|---|
 | `entryFormat` | yes | `2` |
 | `entryId` | yes | The entry ID (§5.5): 64 lowercase hex digits |
-| `previousEntryIds` | no | A non-empty array of the entry IDs this entry had before it was refreshed or converted (§5.5), oldest first |
 | `key` | yes | The stored form (§4) of the key envelope (§3.1) |
 | `reply` | one of `reply` or `error` | The stored form of the backend's raw reply, any JSON value (E1) |
 | `error` | one of `reply` or `error` | The stored form of an error object (§5.3) |
@@ -378,22 +379,22 @@ ledger, even when the cache is private.
   their entries different IDs.
 - **A lost race** (§7.2): the writer whose entry wasn't published uses the winner's ID,
   which it reads from the winner's entry.
-- **Refresh** (§7.2) gives the replacement a new ID, and copies the old entry's
-  `entryId` to the end of its `previousEntryIds` (after the old entry's own
-  `previousEntryIds`), so anything that recorded an earlier ID can still find the entry.
-  If the old entry can't be read, its IDs are lost.
+- **Refresh** (§7.2) gives the replacement a new ID. The old ID no longer finds an entry:
+  whatever recorded it was about the old reply, which is gone, and resolving it to the
+  new reply would be misleading.
 - **Error entries and failure records** get an ID like any other entry.
-- **Finding an entry by ID** means reading entry files until one has that `entryId` or
-  has it in `previousEntryIds`. There's no index. An implementation may keep a local,
-  uncommitted one.
+- **Finding an entry by ID** means reading entry files until one has that `entryId`.
+  There's no index. An implementation may keep a local, uncommitted one.
 
 The link between an ID and its request is stored only in the entry, so it's exactly as
 private as the cache. Label and variant (§3.1) are written to ledger rows as given, so
 they must not hold private values either.
 
-`entryFormat` 1 entries had no `entryId`. A reader rejects them (`unsupported-format`); a
-one-off conversion, outside this spec, rewrites them as format 2 with new IDs and their
-old IDs (the key hash, which format 1 used as the ID) in `previousEntryIds`.
+`entryFormat` 1 entries had no `entryId`: their ID was their key hash. A reader rejects
+them (`unsupported-format`). A one-off conversion, outside this spec, rewrites them as
+format 2 with that key hash as their `entryId`, so records that hold the old ID still
+find them. Those IDs are fingerprints, as they always were; refreshing a converted entry
+gives it a random one. Readers can't tell the two kinds apart and don't need to.
 
 ## 6. Writing files
 
@@ -514,8 +515,8 @@ entry ID, §5.5), and a warning names the winner's entry ID, because someone pai
 duplicate call (S5).
 
 **Refresh** (M3, S7) is the only way to replace an entry. While holding the entry's lock
-(§7.3), the writer reads the old entry's IDs (§5.5), writes a temporary file as above,
-and then renames it over the entry, which replaces it atomically.
+(§7.3), the writer writes a temporary file as above and then renames it over the entry,
+which replaces it atomically. The replacement has a new entry ID (§5.5).
 
 ### 7.3 Locks
 
@@ -553,8 +554,7 @@ Given a requested key envelope, a reader:
    should be configurable (`too-large`).
 3. Parses it (§6.2, `invalid-json`), and checks the values (§1, `invalid-value`).
 4. Checks `entryFormat` (`unsupported-format` if it isn't 2) and the schema of §5
-   (`schema`), including `entryId` and `previousEntryIds` and the reference syntax (§4.2,
-   §4.3).
+   (`schema`), including `entryId` and the reference syntax (§4.2, §4.3).
 5. Checks `contentSha256` against the stored `reply` or `error` (`content-mismatch`).
 6. Converts the stored key to its logical form and compares its canonical JSON with that
    of the requested key (`key-mismatch`). This catches edited keys, copied or renamed
@@ -598,7 +598,9 @@ in a file, is `invalid-json`; a well-formed number that §1 forbids, such as `1e
 A damaged entry is an error, not a miss: replacing it silently would hide the damage, and
 in cache-only mode (M2) a miss would point at the wrong fix. Refresh (M3) can replace it.
 **Verify** (T5) runs the same checks on every file in the cache, and also checks that
-each entry's stored key hashes to its file name.
+each entry's stored key hashes to its file name. It reports each problem with the file's
+path, and errors about damaged files should point to it rather than name the file
+(§3.2).
 
 ## 9. Versions
 
@@ -610,7 +612,7 @@ each entry's stored key hashes to its file name.
   required member, a new kind of reference, or a change to the stored-text rule in §4.4
   (since that changes the bytes writers produce). Adding an optional `meta` member
   doesn't need a change. A reader must refuse an `entryFormat` it doesn't know.
-  Version 2 added `entryId` and `previousEntryIds` (§5.5); readers don't accept version 1.
+  Version 2 added `entryId` (§5.5); readers don't accept version 1.
 - **`layoutFormat`** changes when file names or folders change.
 - **`ledgerFormat`** changes when a ledger row gains a required member, or a member's
   meaning changes (§10). Adding an optional member or a new `kind` doesn't need a change.
@@ -683,8 +685,8 @@ not the reply was recorded: the money was spent either way. Its other members:
 | `duplicate` | no | `true` when another writer recorded the same entry first, so this call's reply was discarded (§7.2) |
 
 Rows written before `entryFormat` 2 hold the call's key hash as `entryId`, which is what
-format 1 used as the entry ID. A converted entry keeps it in `previousEntryIds` (§5.5),
-so those rows still find their entries.
+format 1 used as the entry ID. A converted entry keeps it as its `entryId` (§5.5), so
+those rows still find their entries.
 
 A **`key-total` row** is a snapshot of an API key's total spending as the provider reports
 it, so a report can show spending the call rows don't see (e.g. calls made outside

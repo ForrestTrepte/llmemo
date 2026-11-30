@@ -392,7 +392,6 @@ def build_entry(
     entry_id: str,
     reply: object = None,
     error: dict[str, Any] | None = None,
-    previous_ids: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
     """The stored entry object and the files it refers to. A real writer picks entry_id
     at random (§5.5); the vectors fix it so their bytes are reproducible."""
@@ -405,8 +404,6 @@ def build_entry(
         "key": to_stored(env, blobs, False),
         "meta": meta,
     }
-    if previous_ids:
-        entry["previousEntryIds"] = list(previous_ids)
     if error is not None:
         check_error(error)
         entry["error"] = to_stored(error, blobs, False)
@@ -435,9 +432,8 @@ def write_entry(
     reply: object = None,
     error: dict[str, Any] | None = None,
     failure_id: str | None = None,
-    previous_ids: list[str] | None = None,
 ) -> Path:
-    entry, blobs = build_entry(env, meta, entry_id, reply, error, previous_ids)
+    entry, blobs = build_entry(env, meta, entry_id, reply, error)
     for name, data in sorted(blobs.items()):
         path = root / name[:3] / name
         if not path.exists():
@@ -576,7 +572,6 @@ class ReadResult:
     error: dict[str, Any] | None
     meta: dict[str, Any]
     entry_id: str
-    previous_ids: list[str]
 
 
 def read_entry_file(
@@ -596,17 +591,10 @@ def read_entry_file(
     has_reply, has_error = "reply" in entry, "error" in entry
     content_name = "reply" if has_reply else "error"
     expected = {"entryFormat", "entryId", "key", "contentSha256", "meta", content_name}
-    if has_reply == has_error or not expected <= set(entry) <= expected | {"previousEntryIds"}:
+    if has_reply == has_error or set(entry) != expected:
         raise FormatError("schema", f"entry members {sorted(entry)}")
     if not isinstance(entry["entryId"], str) or not HEX64.fullmatch(entry["entryId"]):
         raise FormatError("schema", "entryId")
-    previous = entry.get("previousEntryIds", None)
-    if "previousEntryIds" in entry and (
-        not isinstance(previous, list)
-        or not previous
-        or not all(isinstance(i, str) and HEX64.fullmatch(i) for i in previous)
-    ):
-        raise FormatError("schema", "previousEntryIds")
     if not isinstance(entry["contentSha256"], str) or not HEX64.fullmatch(entry["contentSha256"]):
         raise FormatError("schema", "contentSha256")
     check_meta(entry["meta"])
@@ -627,8 +615,8 @@ def read_entry_file(
     if has_error:
         check_error(content)
         assert isinstance(content, dict)
-        return ReadResult(None, content, entry["meta"], entry["entryId"], previous or [])
-    return ReadResult(content, None, entry["meta"], entry["entryId"], previous or [])
+        return ReadResult(None, content, entry["meta"], entry["entryId"])
+    return ReadResult(content, None, entry["meta"], entry["entryId"])
 
 
 def read_entry(

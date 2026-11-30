@@ -3,12 +3,19 @@
 A store holds bytes and knows nothing about the entry format, except the file store's
 layout. Everything a reader checks happens in the Cache, so both stores get the same
 checks (S8).
+
+Entries, failure records, and locks are named by key hash, which is a fingerprint of the
+request (K11). The Cache only ever passes the store an opaque KeyHash, and the store
+keeps every name and path it builds from one to itself: no message, warning, or
+exception it raises shows one. The file store catches its own OSErrors, whose messages
+would include paths. Verify (Cache.verify) builds the paths it reports itself.
 """
 
 from __future__ import annotations
 
 import contextlib
 import errno
+import functools
 import logging
 import os
 import re
@@ -16,12 +23,12 @@ import secrets
 import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Protocol
+from typing import ParamSpec, Protocol, TypeVar
 
-from ._entry import FAILURE_ID, LAYOUT_FORMAT
-from ._errors import FormatError, LlmemoError, file_error
+from ._entry import LAYOUT_FORMAT, EntryRef, KeyHash, entry_file_name, in_prefix_folder
+from ._errors import FormatError, LlmemoError
 from ._json import json_file_bytes, parse_json
 
 log = logging.getLogger("llmemo")
@@ -37,104 +44,146 @@ GITIGNORE = b"# Written by llmemo.\n*.lock\n*.tmp\n"
 
 
 class Store(Protocol):
-    """The storage interface the Cache uses. Names are `<64 hex>.<ext>` (spec §7.1).
-
-    Implementations must be safe to call from several threads.
-    """
+    """The storage interface the Cache uses (spec §7). Implementations must be safe to call
+    from several threads, and must never put a key hash, or a name or path made from one,
+    in a message, warning, or exception (K11)."""
 
     def open(self, create: bool) -> None:
         """Check that this is a cache (`not-a-cache`, `unsupported-format`), or create one."""
 
-    def read(self, name: str, limit: int) -> bytes | None:
+    # Entries and failure records
+
+    def read_entry(self, ref: EntryRef, limit: int) -> bytes | None:
+        """An entry's bytes, or None if it doesn't exist. Raises FormatError("too-large")."""
+
+    def entry_exists(self, ref: EntryRef) -> bool: ...
+
+    def publish_entry(self, ref: EntryRef, data: bytes) -> bool:
+        """Publish an entry or failure record without overwriting. False if it exists (S5)."""
+
+    def replace_entry(self, ref: EntryRef, data: bytes) -> None:
+        """Replace an entry atomically: for refresh (M3, S7) with the lock held, and for
+        converting old caches."""
+
+    def entry_refs(self, failures: bool) -> Iterator[EntryRef]:
+        """Every entry, lazily, and every failure record too if `failures`."""
+
+    # Text and vector files, named `<sha256>.<ext>` by their content
+
+    def read_blob(self, name: str, limit: int) -> bytes | None:
         """A file's bytes, or None if it doesn't exist. Raises FormatError("too-large")."""
-
-    def exists(self, name: str) -> bool: ...
-
-    def names(self) -> Iterator[str]:
-        """The name of every published file (entries, failure records, text, and vectors),
-        lazily and in sorted order. Not locks or temporary files."""
 
     def write_blob(self, name: str, data: bytes) -> None:
         """Publish a text or vector file. If it exists already, that's success."""
 
-    def publish(self, name: str, data: bytes) -> bool:
-        """Publish an entry without overwriting. False if it already exists (S5)."""
+    def blob_names(self) -> Iterator[str]:
+        """The name of every text and vector file, lazily."""
 
-    def replace(self, name: str, data: bytes) -> None:
-        """Replace an entry atomically. Only for refresh (M3, S7), with the lock held."""
+    # Locks (spec §7.3)
 
-    def write_failure(self, entry_id: str, failure_id: str, data: bytes) -> None:
-        """Publish a failure record (spec §5.3) as `<id>.<failure id>.failure.json`."""
-
-    def try_lock(self, entry_id: str) -> bool:
+    def try_lock(self, key_hash: KeyHash) -> bool:
         """Take the entry's lock without waiting. Takes over an abandoned lock (S6)."""
 
-    def unlock(self, entry_id: str) -> None: ...
+    def unlock(self, key_hash: KeyHash) -> None: ...
+
+
+_BLOB_NAME = re.compile(r"[0-9a-f]{64}\.(?:txt|f64|f32)")
 
 
 class MemoryStore:
     """A cache held in memory, for tests and short sessions (S10). Nothing is saved."""
 
     def __init__(self) -> None:
-        self._files: dict[str, bytes] = {}
-        self._locks: set[str] = set()
+        self._entries: dict[EntryRef, bytes] = {}
+        self._blobs: dict[str, bytes] = {}
+        self._locks: set[KeyHash] = set()
         self._mutex = threading.Lock()
 
     def open(self, create: bool) -> None:
         pass
 
-    def read(self, name: str, limit: int) -> bytes | None:
-        data = self._files.get(name)
-        if data is not None and len(data) > limit:
-            raise file_error("too-large", f"a file is over {limit} bytes", name)
-        return data
+    def read_entry(self, ref: EntryRef, limit: int) -> bytes | None:
+        return _within(self._entries.get(ref), limit)
 
-    def exists(self, name: str) -> bool:
-        return name in self._files
+    def entry_exists(self, ref: EntryRef) -> bool:
+        return ref in self._entries
 
-    def names(self) -> Iterator[str]:
+    def publish_entry(self, ref: EntryRef, data: bytes) -> bool:
         with self._mutex:
-            names = sorted(self._files)
-        yield from names
+            if ref in self._entries:
+                return False
+            self._entries[ref] = data
+            return True
+
+    def replace_entry(self, ref: EntryRef, data: bytes) -> None:
+        with self._mutex:
+            self._entries[ref] = data
+
+    def entry_refs(self, failures: bool) -> Iterator[EntryRef]:
+        with self._mutex:
+            refs = [r for r in self._entries if failures or r.failure_id is None]
+        yield from refs
+
+    def read_blob(self, name: str, limit: int) -> bytes | None:
+        return _within(self._blobs.get(name), limit)
 
     def write_blob(self, name: str, data: bytes) -> None:
         with self._mutex:
-            self._files.setdefault(name, data)
+            self._blobs.setdefault(name, data)
 
-    def publish(self, name: str, data: bytes) -> bool:
+    def blob_names(self) -> Iterator[str]:
         with self._mutex:
-            if name in self._files:
+            names = sorted(self._blobs)
+        yield from names
+
+    def try_lock(self, key_hash: KeyHash) -> bool:
+        with self._mutex:
+            if key_hash in self._locks:
                 return False
-            self._files[name] = data
+            self._locks.add(key_hash)
             return True
 
-    def replace(self, name: str, data: bytes) -> None:
+    def unlock(self, key_hash: KeyHash) -> None:
         with self._mutex:
-            self._files[name] = data
+            self._locks.discard(key_hash)
 
-    def try_lock(self, entry_id: str) -> bool:
-        with self._mutex:
-            if entry_id in self._locks:
-                return False
-            self._locks.add(entry_id)
-            return True
 
-    def unlock(self, entry_id: str) -> None:
-        with self._mutex:
-            self._locks.discard(entry_id)
+def _within(data: bytes | None, limit: int) -> bytes | None:
+    if data is not None and len(data) > limit:
+        raise FormatError("too-large", f"a file is over its size limit of {limit} bytes")
+    return data
 
-    def write_failure(self, entry_id: str, failure_id: str, data: bytes) -> None:
-        with self._mutex:
-            self._files[f"{entry_id}.{failure_id}.failure.json"] = data
 
-    def files(self) -> dict[str, bytes]:
-        """A copy of everything stored, by name."""
-        with self._mutex:
-            return dict(self._files)
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def _no_paths(what: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
+    """For FileStore methods: re-raise an OSError without the path its message holds,
+    which may be a key hash (K11). `from None` keeps the original out of the traceback."""
+
+    def wrap(f: Callable[_P, _R]) -> Callable[_P, _R]:
+        @functools.wraps(f)
+        def inner(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+            try:
+                return f(*args, **kwargs)
+            except OSError as e:
+                store = args[0]
+                assert isinstance(store, FileStore)
+                raise _os_error(what, store.root, e) from None
+
+        return inner
+
+    return wrap
+
+
+def _os_error(what: str, root: Path, e: OSError) -> LlmemoError:
+    reason = e.strerror or type(e).__name__
+    return LlmemoError(f"llmemo couldn't {what} in the cache {root}: {reason}")
 
 
 class FileStore:
-    """A cache in a folder, laid out as in spec §7: `<root>/<3 hex>/<id>.<ext>`.
+    """A cache in a folder, laid out as in spec §7: `<root>/<3 hex>/<hash>.<ext>`.
 
     `lock_refresh_s` and `lock_stale_s` are §7.3's 10 and 60 seconds. `poll_s` is how
     often a process waiting for another's lock checks again. With `memory=True`, files
@@ -158,7 +207,7 @@ class FileStore:
         self.lock_stale_s = lock_stale_s
         self.poll_s = poll_s
         self._memory: dict[str, bytes] | None = {} if memory else None
-        self._held: dict[str, str] = {}  # entry ID -> the token in our lock file
+        self._held: dict[KeyHash, str] = {}  # -> the token in our lock file
         self._mutex = threading.Lock()
         self._wake = threading.Condition(self._mutex)
         self._refresher: threading.Thread | None = None
@@ -166,11 +215,12 @@ class FileStore:
     def __repr__(self) -> str:
         return f"FileStore({str(self.root)!r})"
 
-    def path(self, name: str) -> Path:
-        return self.root / name[:3] / name
+    def _path(self, name: str) -> Path:
+        return self.root / in_prefix_folder(name)
 
     # Opening ----------------------------------------------------------------------------
 
+    @_no_paths("open")
     def open(self, create: bool) -> None:
         marker = self.root / "llmemo.json"
         if not marker.exists() and create:
@@ -200,60 +250,90 @@ class FileStore:
         if info["layoutFormat"] != LAYOUT_FORMAT:
             raise FormatError("unsupported-format", f"layoutFormat {info['layoutFormat']}")
 
-    # Reading and writing ----------------------------------------------------------------
+    # Entries and failure records --------------------------------------------------------
 
-    def read(self, name: str, limit: int) -> bytes | None:
-        if self._memory is not None and name in self._memory:
-            data = self._memory[name]
-            if len(data) > limit:
-                raise file_error("too-large", f"a file is over {limit} bytes", name)
-            return data
+    @_no_paths("read an entry")
+    def read_entry(self, ref: EntryRef, limit: int) -> bytes | None:
+        hex_ = ref.key_hash.reveal_key_hash()  # key-hash-ok: entry files are named by it (§7.1)
+        name = entry_file_name(hex_, ref.failure_id)
+        return self._read(name, limit)
+
+    @_no_paths("check for an entry")
+    def entry_exists(self, ref: EntryRef) -> bool:
+        hex_ = ref.key_hash.reveal_key_hash()  # key-hash-ok: entry files are named by it (§7.1)
+        name = entry_file_name(hex_, ref.failure_id)
+        return (self._memory is not None and name in self._memory) or self._path(name).is_file()
+
+    @_no_paths("write an entry")
+    def publish_entry(self, ref: EntryRef, data: bytes) -> bool:
+        hex_ = ref.key_hash.reveal_key_hash()  # key-hash-ok: entry files are named by it (§7.1)
+        name = entry_file_name(hex_, ref.failure_id)
+        published = self._link_new(self._path(name).parent, name, data)
+        if published:
+            self._remember(name, data)
+        return published
+
+    @_no_paths("replace an entry")
+    def replace_entry(self, ref: EntryRef, data: bytes) -> None:
+        hex_ = ref.key_hash.reveal_key_hash()  # key-hash-ok: entry files are named by it (§7.1)
+        name = entry_file_name(hex_, ref.failure_id)
+        path = self._path(name)
+        tmp = self._write_tmp(path.parent, name, data)
+        os.replace(tmp, path)  # §7.2: refresh is the one place a file is replaced
+        self._remember(name, data)
+
+    def entry_refs(self, failures: bool) -> Iterator[EntryRef]:
+        """Lists the prefix folders one at a time, so nothing holds the whole cache (S9)."""
         try:
-            data = _read_limited(self.path(name), limit)
+            for name in self._listed():
+                match = _entry.fullmatch(name)
+                if match and (failures or match[2] is None):
+                    yield EntryRef(KeyHash(match[1]), match[2])
+        except OSError as e:
+            raise _os_error("list the entries", self.root, e) from None
+
+    # Text and vector files ---------------------------------------------------------------
+
+    @_no_paths("read a text or vector file")
+    def read_blob(self, name: str, limit: int) -> bytes | None:
+        return self._read(name, limit)
+
+    @_no_paths("write a text or vector file")
+    def write_blob(self, name: str, data: bytes) -> None:
+        path = self._path(name)
+        if not path.exists():
+            self._link_new(path.parent, name, data)
+        self._remember(name, data)
+
+    def blob_names(self) -> Iterator[str]:
+        try:
+            for name in self._listed():
+                if _BLOB_NAME.fullmatch(name):
+                    yield name
+        except OSError as e:
+            raise _os_error("list the text and vector files", self.root, e) from None
+
+    # Files --------------------------------------------------------------------------------
+
+    def _listed(self) -> Iterator[str]:
+        """The names in each prefix folder that belong there, sorted, one folder at a time."""
+        if not self.root.is_dir():
+            return
+        for folder in sorted(p for p in self.root.iterdir() if _prefix.fullmatch(p.name)):
+            with contextlib.suppress(FileNotFoundError):
+                names = sorted(p.name for p in folder.iterdir() if p.name.startswith(folder.name))
+                yield from names
+
+    def _read(self, name: str, limit: int) -> bytes | None:
+        if self._memory is not None and name in self._memory:
+            return _within(self._memory[name], limit)
+        try:
+            data = _read_limited(self._path(name), limit)
         except FileNotFoundError:
             return None
         if self._memory is not None:
             self._memory[name] = data
         return data
-
-    def exists(self, name: str) -> bool:
-        return (self._memory is not None and name in self._memory) or self.path(name).is_file()
-
-    def names(self) -> Iterator[str]:
-        """Lists the prefix folders one at a time, so nothing holds the whole cache (S9)."""
-        if not self.root.is_dir():
-            return
-        for folder in sorted(p for p in self.root.iterdir() if _prefix.fullmatch(p.name)):
-            with contextlib.suppress(FileNotFoundError):
-                names = sorted(
-                    p.name
-                    for p in folder.iterdir()
-                    if p.name.startswith(folder.name) and p.suffix not in (".tmp", ".lock")
-                )
-                yield from names
-
-    def write_blob(self, name: str, data: bytes) -> None:
-        path = self.path(name)
-        if not path.exists():
-            self._link_new(path.parent, name, data)
-        self._remember(name, data)
-
-    def publish(self, name: str, data: bytes) -> bool:
-        published = self._link_new(self.path(name).parent, name, data)
-        if published:
-            self._remember(name, data)
-        return published
-
-    def replace(self, name: str, data: bytes) -> None:
-        path = self.path(name)
-        tmp = self._write_tmp(path.parent, name, data)
-        os.replace(tmp, path)  # §7.2: refresh is the one place a file is replaced
-        self._remember(name, data)
-
-    def write_failure(self, entry_id: str, failure_id: str, data: bytes) -> None:
-        assert FAILURE_ID.fullmatch(failure_id), failure_id
-        name = f"{entry_id}.{failure_id}.failure.json"
-        self._link_new(self.path(name).parent, name, data)
 
     def _remember(self, name: str, data: bytes) -> None:
         if self._memory is not None:
@@ -277,17 +357,20 @@ class FileStore:
         except OSError as e:
             if e.errno in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EXDEV, errno.EMLINK):
                 raise LlmemoError(
-                    f"llmemo needs hard links to publish files safely, and {folder} doesn't support"
-                    f" them ({e.strerror}). Put the cache on a local disk (spec §7.2)."
-                ) from e
+                    f"llmemo needs hard links to publish files safely, and the cache {self.root}"
+                    f" is on a file system that doesn't support them ({e.strerror}). Put the"
+                    " cache on a local disk (spec §7.2)."
+                ) from None
             raise
         finally:
             tmp.unlink(missing_ok=True)
 
     # Locks (spec §7.3) ------------------------------------------------------------------
 
-    def try_lock(self, entry_id: str) -> bool:
-        path = self.path(f"{entry_id}.lock")
+    @_no_paths("take a lock")
+    def try_lock(self, key_hash: KeyHash) -> bool:
+        hex_ = key_hash.reveal_key_hash()  # key-hash-ok: lock files are named by it (§7.3)
+        path = self._path(f"{hex_}.lock")
         token = secrets.token_hex(8)
         content = {
             "acquiredAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -304,7 +387,7 @@ class FileStore:
                     continue
                 return False
             with self._mutex:
-                self._held[entry_id] = token
+                self._held[key_hash] = token
                 self._start_refresher()
             return True
         return False
@@ -328,18 +411,19 @@ class FileStore:
                 with contextlib.suppress(OSError):
                     os.link(tmp, path)
                 return False
-            # The lock's name is a key hash, so only its folder is logged (K11).
-            log.warning("llmemo: took over an abandoned lock in %s", path.parent)
+            log.warning("llmemo: took over an abandoned lock in the cache %s", self.root)
             return True
         finally:
             tmp.unlink(missing_ok=True)
 
-    def unlock(self, entry_id: str) -> None:
+    @_no_paths("release a lock")
+    def unlock(self, key_hash: KeyHash) -> None:
         with self._mutex:
-            token = self._held.pop(entry_id, None)
+            token = self._held.pop(key_hash, None)
         if token is None:
             return
-        path = self.path(f"{entry_id}.lock")
+        hex_ = key_hash.reveal_key_hash()  # key-hash-ok: lock files are named by it (§7.3)
+        path = self._path(f"{hex_}.lock")
         try:
             ours = token in path.read_text()
         except FileNotFoundError:
@@ -348,7 +432,8 @@ class FileStore:
             path.unlink(missing_ok=True)
         else:
             log.warning(
-                "llmemo: lost a lock in %s while holding it; was it taken over?", path.parent
+                "llmemo: lost a lock in the cache %s while holding it; was it taken over?",
+                self.root,
             )
 
     def _start_refresher(self) -> None:
@@ -363,16 +448,21 @@ class FileStore:
         with self._mutex:
             while self._held:
                 self._wake.wait(self.lock_refresh_s)
-                for entry_id in self._held:
-                    with contextlib.suppress(FileNotFoundError):
-                        os.utime(self.path(f"{entry_id}.lock"))
+                for key_hash in self._held:
+                    hex_ = key_hash.reveal_key_hash()  # key-hash-ok: lock files are named by it
+                    # Any OSError's message would hold the lock's path, and an uncaught
+                    # one in a thread is printed. A lock that can't be touched is taken
+                    # over in time, which the holder notices when it unlocks.
+                    with contextlib.suppress(OSError):
+                        os.utime(self._path(f"{hex_}.lock"))
             self._refresher = None
 
     # Maintenance ------------------------------------------------------------------------
 
     def _unlisted_files(self) -> list[tuple[str, str, str]]:
-        """For Cache.verify (T5): files `names()` doesn't list, as (path relative to the
-        root, code, message). Locks, temporary files, and files llmemo doesn't write."""
+        """For Cache.verify (T5), which reports paths: files that aren't entries, failure
+        records, or text and vector files, as (path relative to the root, code, message).
+        Locks, temporary files, and files llmemo doesn't write."""
         out: list[tuple[str, str, str]] = []
         if not self.root.is_dir():
             return out
@@ -391,10 +481,11 @@ class FileStore:
                     out.append((rel, "leftover-lock", "a lock; is something recording now?"))
                 elif _temp.fullmatch(file.name):
                     out.append((rel, "leftover-temp", "a temporary file left by a writer"))
-                elif not _published.fullmatch(file.name):
+                elif not (_entry.fullmatch(file.name) or _BLOB_NAME.fullmatch(file.name)):
                     out.append((rel, "unexpected-file", "not a file llmemo writes"))
         return out
 
+    @_no_paths("clean up")
     def cleanup(self, older_than_s: float = 3600.0) -> int:
         """Delete temp files older than an hour, and abandoned locks (§7.3). Returns a count.
 
@@ -414,12 +505,10 @@ class FileStore:
 
 
 _prefix = re.compile(r"[0-9a-f]{3}")
+_entry = re.compile(r"([0-9a-f]{64})(?:\.(\d{8}T\d{9}Z-[0-9a-f]{8})\.failure)?\.json")
 _lock = re.compile(r"[0-9a-f]{64}\.lock")
 _temp = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{16}\.tmp")
 _root_temp = re.compile(r"llmemo\.[0-9a-f]{16}\.tmp")
-_published = re.compile(
-    r"[0-9a-f]{64}(?:\.(?:txt|f64|f32)|(?:\.\d{8}T\d{9}Z-[0-9a-f]{8}\.failure)?\.json)"
-)
 _ROOT_FILES = frozenset({"llmemo.json", ".gitattributes", ".gitignore"})
 _creating = re.compile(r"\.gitattributes|\.gitignore|llmemo\.json|llmemo\.[0-9a-f]{16}\.tmp")
 
@@ -429,7 +518,7 @@ def _read_limited(path: Path, limit: int) -> bytes:
     with open(path, "rb") as f:
         data = f.read(limit + 1)
     if len(data) > limit:
-        raise file_error("too-large", f"a file is over {limit} bytes", path.name)
+        raise FormatError("too-large", f"a file is over its size limit of {limit} bytes")
     return data
 
 

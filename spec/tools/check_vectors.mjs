@@ -314,7 +314,7 @@ const GITATTRIBUTES =
 const GITIGNORE = "# Written by llmemo.\n*.lock\n*.tmp\n";
 
 // The files a writer produces for one entry, as a map of relative path to bytes.
-function writeTree(env, meta, { entryId, previousEntryIds, reply, error, failureId }) {
+function writeTree(env, meta, { entryId, reply, error, failureId }) {
   const files = new Map([
     ["llmemo.json", jsonFile({ layoutFormat: 1 })],
     [".gitattributes", Buffer.from(GITATTRIBUTES)],
@@ -322,7 +322,6 @@ function writeTree(env, meta, { entryId, previousEntryIds, reply, error, failure
   ]);
   const blobs = new Map();
   const entry = { entryFormat: 2, entryId, key: toStored(env, blobs, false), meta };
-  if (previousEntryIds !== undefined) entry.previousEntryIds = previousEntryIds;
   const contentName = error !== undefined ? "error" : "reply";
   entry[contentName] = toStored(error !== undefined ? error : reply, blobs, contentName === "reply");
   entry.contentSha256 = sha256(canonicalBytes(entry[contentName]));
@@ -387,15 +386,9 @@ function readEntryFile(root, path, requested, limits) {
   const hasReply = "reply" in entry;
   const hasError = "error" in entry;
   const contentName = hasReply ? "reply" : "error";
-  const expected = ["contentSha256", "entryFormat", "entryId", "key", "meta", contentName];
-  if ("previousEntryIds" in entry) expected.push("previousEntryIds");
-  if (hasReply === hasError || canonical(Object.keys(entry).sort()) !== canonical(expected.sort())) fail("schema", "entry members");
-  const isId = (x) => typeof x === "string" && HEX64.test(x);
-  if (!isId(entry.entryId)) fail("schema", "entryId");
-  const previous = entry.previousEntryIds;
-  if (previous !== undefined && !(Array.isArray(previous) && previous.length > 0 && previous.every(isId))) {
-    fail("schema", "previousEntryIds");
-  }
+  const expected = ["contentSha256", "entryFormat", "entryId", "key", "meta", contentName].sort();
+  if (hasReply === hasError || canonical(Object.keys(entry).sort()) !== canonical(expected)) fail("schema", "entry members");
+  if (typeof entry.entryId !== "string" || !HEX64.test(entry.entryId)) fail("schema", "entryId");
   if (typeof entry.contentSha256 !== "string" || !HEX64.test(entry.contentSha256)) fail("schema", "contentSha256");
   checkMeta(entry.meta);
   fromStored(entry.key, "key", null, limits);
@@ -406,7 +399,7 @@ function readEntryFile(root, path, requested, limits) {
   if (canonical(key) !== canonical(requested)) fail("key-mismatch", path);
   const content = fromStored(entry[contentName], contentName, root, limits);
   if (hasError) checkError(content);
-  return { [contentName]: content, meta: entry.meta, entryId: entry.entryId, previousEntryIds: previous ?? [] };
+  return { [contentName]: content, meta: entry.meta, entryId: entry.entryId };
 }
 
 function readEntry(root, requested, limits) {
@@ -555,7 +548,6 @@ for (const name of readdirSync(join(VECTORS, "entries")).sort()) guard(`entries/
   check(`entries/${name} key hash`, keyHash(env) === c.keyHash);
   const tree = writeTree(env, c.meta, {
     entryId: c.entryId,
-    previousEntryIds: c.previousEntryIds,
     reply: markVectors(c.reply),
     error: c.error,
     failureId: c.failureId,
@@ -579,7 +571,6 @@ for (const name of readdirSync(join(VECTORS, "entries")).sort()) guard(`entries/
     else check(`entries/${name} reply`, canonical(r.reply) === canonical(c.expectedReply));
     check(`entries/${name} meta`, canonical(r.meta) === canonical(c.meta));
     check(`entries/${name} entry ID`, r.entryId === c.entryId);
-    check(`entries/${name} previous IDs`, canonical(r.previousEntryIds) === canonical(c.previousEntryIds ?? []));
   }
 });
 

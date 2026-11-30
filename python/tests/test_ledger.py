@@ -179,8 +179,8 @@ def test_lost_race_is_marked_duplicate(tmp_path: Path) -> None:
 
     def backend(request: Any) -> Reply:
         winner = Cache(FileStore(root), mode="record")
-        info, key = winner._prepare(request, None, None, 0, None, None)
-        winner._finish(info, key, "winner", 0.0, replace=False)
+        info, key, h = winner._prepare(request, None, None, 0, None, None)
+        winner._finish(info, key, h, "winner", 0.0, replace=False)
         return Reply("loser", cost_usd=0.1)
 
     result = Cache(FileStore(root), mode="record", ledger=ledger).call({}, backend)

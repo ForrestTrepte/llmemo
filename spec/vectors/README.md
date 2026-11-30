@@ -46,9 +46,8 @@ Each folder is one write case:
 
 - `case.json` holds `key` (the envelope parts), `meta`, and either `reply` or `error`.
   `failureId`, if present, means the case writes a failure record (§5.3) instead of an
-  entry. `entryId` is the entry ID the writer must use in place of a random one (§5.5),
-  and `previousEntryIds`, if present, are the IDs the entry had before (as after a
-  refresh). `keyHash` is the key hash (§3.2). The expected logical result of reading the
+  entry. `entryId` is the entry ID the writer must use in place of a random one (§5.5).
+  `keyHash` is the key hash (§3.2). The expected logical result of reading the
   entry back is `expectedReply` or `expectedError`.
 - `cache/` is the complete cache a writer must produce, starting from nothing: the three
   files written when a cache is created (§7.1), plus the entry and its text and vector
@@ -64,9 +63,9 @@ Tests:
    tree must equal `cache/`: the same file names and identical bytes.
 2. **Read:** look up `key` in `cache/`. The result must equal `expectedReply` (or raise
    `expectedError`), and the metadata must equal `meta`. Compare values as JSON values,
-   e.g. by their canonical form. The entry ID read must equal `entryId`, and the previous
-   IDs `previousEntryIds` (none if absent). For a failure record, the lookup must miss,
-   and reading the failure record file directly must give `expectedError`.
+   e.g. by their canonical form. The entry ID read must equal `entryId`. For a failure
+   record, the lookup must miss, and reading the failure record file directly must give
+   `expectedError`.
 
 ## read-ok/
 

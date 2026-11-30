@@ -6,10 +6,14 @@ This module exists for one release. Delete it in 0.4.0, along with `legacy` in
 
 from __future__ import annotations
 
+import functools
 import os
+import sys
 import warnings
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any, TypeVar
 
-from ._cache import _ENTRY_NAME, Cache
+from ._cache import Cache
 from ._entry import (
     ENTRY_FORMAT,
     LEGACY_ENTRY_FORMAT,
@@ -21,35 +25,54 @@ from ._entry import (
 from ._errors import FormatError
 from ._json import json_file_bytes, parse_json
 
+if TYPE_CHECKING:
+    # Type checkers see the real decorator (PEP 702) on every Python version, from
+    # typeshed's stubs, so they flag calls. typing_extensions isn't a runtime dependency.
+    from typing_extensions import deprecated
+elif sys.version_info >= (3, 13):
+    from warnings import deprecated
+else:
+    _F = TypeVar("_F", bound=Callable[..., Any])
 
-def assign_ids(cache: Cache | str | os.PathLike[str]) -> dict[str, str]:
-    """Give every `entryFormat` 1 entry and failure record a random entry ID (K11, spec
-    §5.5), rewriting it as format 2. Deprecated: it will be removed in llmemo 0.4.0.
+    def deprecated(message: str, /) -> Callable[[_F], _F]:
+        """Python 3.12: warns on each call, as `warnings.deprecated` does."""
 
-    Each entry keeps its old ID (its key hash) in `previousEntryIds`, so ledger rows and
-    other records that hold it still resolve with `Cache.find`. Old IDs that were already
-    published stay published; this only keeps new ones private. Entries already in
-    format 2 are left alone, so running it twice is harmless. Run it while nothing is
-    recording to the cache, then commit the changed files.
+        def wrap(f: _F) -> _F:
+            @functools.wraps(f)
+            def inner(*args: Any, **kwargs: Any) -> Any:
+                warnings.warn(message, DeprecationWarning, stacklevel=2)
+                return f(*args, **kwargs)
 
-    Returns `{old ID: new ID}` for the entries it converted (not failure records).
+            return inner  # type: ignore[return-value]
+
+        return wrap
+
+
+@deprecated(
+    "llmemo.convert_format_1 converts caches written by llmemo 0.2 or earlier, and will be"
+    " removed in 0.4.0"
+)
+def convert_format_1(cache: Cache | str | os.PathLike[str]) -> int:
+    """Rewrite every `entryFormat` 1 entry and failure record in a cache as format 2
+    (spec §5.5). Deprecated: it will be removed in llmemo 0.4.0.
+
+    An entry keeps its old ID, its key hash, as its `entryId`, so ledger rows, run files,
+    and anything else that holds the ID still find it with `Cache.find`. Those IDs are
+    fingerprints of their requests, as they always were. Entries recorded from now on,
+    and converted entries once they're refreshed, get random IDs (K11). A failure record
+    shares its key hash with its entry and no ledger row names it, so it gets a random ID.
+
+    Entries already in format 2 are left alone, so running it twice is harmless. Run it
+    while nothing is recording to the cache, then commit the changed files. Returns the
+    number of files it converted.
     """
-    warnings.warn(
-        "llmemo.assign_ids converts caches written by llmemo 0.2 or earlier, and will be"
-        " removed in 0.4.0",
-        DeprecationWarning,
-        stacklevel=2,
-    )
     if not isinstance(cache, Cache):
         cache = Cache(cache, mode="replay")
     cache._open()
     store = cache.store
-    converted: dict[str, str] = {}
-    for name in list(store.names()):
-        match = _ENTRY_NAME.fullmatch(name)
-        if match is None:
-            continue
-        data = store.read(name, cache.max_entry_bytes)
+    converted = 0
+    for ref in list(store.entry_refs(failures=True)):
+        data = store.read_entry(ref, cache.max_entry_bytes)
         if data is None:
             continue
         peek = parse_json(data)
@@ -57,19 +80,24 @@ def assign_ids(cache: Cache | str | os.PathLike[str]) -> dict[str, str]:
             continue
         try:
             stored = parse_entry(data, legacy=True)
-            if key_hash_of(logical_key(stored, cache._load_blob)) != match[1]:
+            if key_hash_of(logical_key(stored, cache._load_blob)) != ref.key_hash:
                 raise FormatError("key-mismatch", "the stored key doesn't hash to its file name")
         except FormatError as e:
-            e.file = e.file or name
-            e.add_note(f"llmemo: a damaged file in folder {name[:3]} of {store!r}")
+            e.add_note(
+                f"llmemo: a damaged entry file in {store!r}; Cache.verify() finds it once the"
+                " rest of the cache is converted"
+            )
             raise
         assert stored.raw["entryFormat"] == LEGACY_ENTRY_FORMAT
-        new_id = new_entry_id()
-        entry = {**stored.raw, "entryFormat": ENTRY_FORMAT, "entryId": new_id}
-        entry["previousEntryIds"] = [match[1]]  # format 1 used the key hash as the ID
+        # Format 1's entry ID was the key hash. A failure record shares it with its entry,
+        # and no ledger row names one, so a failure record gets a random ID instead.
+        entry_id = new_entry_id()
+        if ref.failure_id is None:
+            # Kept for backward compatibility: old ledger rows and run files hold this ID.
+            entry_id = ref.key_hash.reveal_key_hash()  # key-hash-ok: format 1's entry ID
+        entry = {**stored.raw, "entryFormat": ENTRY_FORMAT, "entryId": entry_id}
         new = json_file_bytes(entry)
         parse_entry(new)  # the result must be a valid format 2 entry
-        store.replace(name, new)
-        if match[2] is None:
-            converted[match[1]] = new_id
+        store.replace_entry(ref, new)
+        converted += 1
     return converted

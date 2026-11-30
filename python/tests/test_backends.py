@@ -198,7 +198,7 @@ def test_usage_limit(tmp_path: Path, failures: Literal["discard", "save", "repla
         "resetsAt": "2026-11-18T15:00:00.000Z",
         "limitType": "five_hour",
     }
-    assert not store._files
+    assert not store._blobs and not store._entries
 
 
 def test_usage_limit_without_reset_time(tmp_path: Path) -> None:
@@ -216,7 +216,7 @@ def test_failure_saved(tmp_path: Path) -> None:
     cli = ClaudeCli(executable=fake_cli(tmp_path, "sys.exit(3)\n"))
     with pytest.raises(BackendError):
         Cache(store, mode="record", failures="save").call(request(), cli)
-    assert any(".failure." in name for name in store._files)
+    assert any(ref.failure_id for ref in store._entries)
 
 
 # OpenRouter ----------------------------------------------------------------------------
@@ -294,7 +294,7 @@ def test_openrouter_float32(server: Server) -> None:
     result = Cache(store, mode="record").call(
         request, OpenRouter(base_url=server.url, float32=True)
     )
-    assert any(name.endswith(".f32") for name in store._files)
+    assert any(name.endswith(".f32") for name in store._blobs)
     assert result.reply["data"][0]["embedding"] == pytest.approx([0.1, 0.2], rel=1e-7)
     assert result.reply["data"][1]["embedding"] == "AAAA"
 

@@ -14,7 +14,7 @@ The format is specified in spec/format.md at the repository root.
 
 from ._cache import Cache, CallInfo, Entry, Problem, Reply, Result, Usage, git_code_version
 from ._claude_cli import ClaudeCli
-from ._convert import assign_ids
+from ._convert import convert_format_1
 from ._errors import (
     BackendError,
     CacheMiss,
@@ -57,7 +57,7 @@ __all__ = [
     "Usage",
     "UsageLimitReached",
     "Vector",
-    "assign_ids",
+    "convert_format_1",
     "git_code_version",
     "read_ledgers",
     "summarize_spending",

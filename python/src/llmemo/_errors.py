@@ -38,17 +38,6 @@ class FormatError(LlmemoError, ValueError):
         assert code in FORMAT_CODES, code
         super().__init__(f"{code}: {message}")
         self.code = code
-        self.file: str | None = None
-        """The name of the cache file the problem is in, when it's known. It's kept out of
-        the message because a file's name is the key hash of its entry, or the hash of
-        its text, and either can confirm a guess about a private request (K11)."""
-
-
-def file_error(code: str, message: str, name: str) -> FormatError:
-    """A FormatError about one cache file, named only in its `file` attribute (K11)."""
-    e = FormatError(code, message)
-    e.file = name
-    return e
 
 
 class CacheMiss(LlmemoError):

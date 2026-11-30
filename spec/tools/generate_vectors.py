@@ -567,15 +567,6 @@ ENTRY_CASES: list[dict[str, Any]] = [
         "meta": {"recordedAt": "2026-11-20T22:15:00.123Z", "latencyMs": 812},
         "failureId": "20261120T221500123Z-1a2b3c4d",
     },
-    {
-        "name": "refreshed",
-        "description": "An entry that replaced two earlier ones by refresh (§5.5). previousEntryIds "
-        "lists their IDs, oldest first.",
-        "key": {"attempt": 0, "label": "greeting", "request": {"prompt": "Say hi."}},
-        "reply": "Hello!",
-        "meta": MIN_META,
-        "previousEntryIds": [fixed_entry_id("refreshed-1"), fixed_entry_id("refreshed-2")],
-    },
 ]
 
 
@@ -596,7 +587,6 @@ def write_case(root: Path, case: dict[str, Any]) -> None:
         reply=mark_vectors(case.get("reply")),
         error=case.get("error"),
         failure_id=case.get("failureId"),
-        previous_ids=case.get("previousEntryIds"),
     )
 
 
@@ -626,7 +616,6 @@ def gen_entries() -> None:
                 record["expectedReply"] = result.reply
         assert result.meta == case["meta"]
         assert result.entry_id == record["entryId"]
-        assert result.previous_ids == case.get("previousEntryIds", [])
         write_text(out / "case.json", dump(record))
 
 
@@ -903,15 +892,6 @@ def gen_read_errors() -> None:
     ]:
         c = case(name, description, "schema")
         edited(c, lambda e, v=value: e.update(entryId=v))
-        done(c)
-
-    for name, value, description in [
-        ("previous-ids-empty", [], "previousEntryIds is absent when there are none, never []."),
-        ("previous-ids-not-hex", ["x" * 64], "Each previous entry ID is 64 lowercase hex digits."),
-        ("previous-ids-not-array", "0" * 64, "previousEntryIds must be an array."),
-    ]:
-        c = case(name, description, "schema")
-        edited(c, lambda e, v=value: e.update(previousEntryIds=v))
         done(c)
 
     c = case("no-entry-format", "No entryFormat member.", "schema")

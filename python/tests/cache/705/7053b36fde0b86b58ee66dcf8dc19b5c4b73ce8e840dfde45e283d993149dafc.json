@@ -1,7 +1,7 @@
 {
   "contentSha256": "9e29c96e2baf98562c58fd84180cd624a3908c33d3fe3a6207e3c95552a13be1",
   "entryFormat": 2,
-  "entryId": "5e08c56bc3ece2721a92215fdfd374f65951e62b4b863a3b5f93ec0bf549c634",
+  "entryId": "7053b36fde0b86b58ee66dcf8dc19b5c4b73ce8e840dfde45e283d993149dafc",
   "key": {
     "attempt": 0,
     "keyFormat": 1,
@@ -38,9 +38,6 @@
       "reasoningTokens": 0
     }
   },
-  "previousEntryIds": [
-    "7053b36fde0b86b58ee66dcf8dc19b5c4b73ce8e840dfde45e283d993149dafc"
-  ],
   "reply": {
     "choices": [
       {

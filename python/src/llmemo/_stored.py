@@ -147,7 +147,7 @@ def _ref(v: dict[str, Any], where: Where) -> tuple[str, str] | None:
         raise FormatError("schema", f"{where}: vector reference outside the reply")
     h = v[name]
     if not isinstance(h, str) or not HEX64.fullmatch(h):
-        raise FormatError("schema", f"{where}: reference {h!r} isn't 64 lowercase hex digits")
+        raise FormatError("schema", f"{where}: a reference isn't 64 lowercase hex digits")
     return h, ext
 
 

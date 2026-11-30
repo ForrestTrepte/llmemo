@@ -67,6 +67,11 @@ Things to know:
   `ClaudeCli` raises `UsageLimitReached` (a `BackendError`) with `resets_at`, a UTC
   `datetime`, or `None` if the CLI didn't say. It's never saved as a failure. Stop the run,
   and rerun after `resets_at`: everything recorded so far replays from the cache.
+- **Re-record a call** with `refresh=True` on that call. It's replaced once per `Cache`,
+  and later calls in the run hit the new entry.
+- **If the cache is damaged**, errors don't name the file, since file names are hashes of
+  requests that may be private (K11). Run `cache.verify()`, which lists every damaged file
+  with its path.
 - **Parse and validate the reply every time.** llmemo stores the raw reply. A reply that
   arrived but is invalid is cached like any other (E5).
 
@@ -175,7 +180,8 @@ last commit that has it), and `[T]`, `[WS]`, and `[SC]` stand for Threshold, Wor
   when it's recorded and stored in the entry. Results, hooks, ledger rows, logs, and
   error messages use it. They never show the key hash, or the hash of a stored text, since
   either is a fingerprint: a published one lets anyone confirm a guess about a private
-  request ([spec/format.md](spec/format.md) §5.5). `[user]`
+  request ([spec/format.md](spec/format.md) §5.5). An entry converted from the first
+  format keeps the key hash it already had as its ID, until it's refreshed. `[user]`
 
 ### Entries
 
@@ -270,8 +276,10 @@ There is no default mode. The caller must choose one. `[user]`
 - **M1. Read-write:** a miss calls the backend and records the result. `[CE 15] [T]`
 - **M2. Cache-only (replay):** a miss raises an error that names the label, variant, and
   attempt (not the key hash, K11), and says how to record the entry. CI and tests use this mode. `[CE 16] [T]`
-- **M3. Refresh** selected entries, chosen by label, tag, or hash, by calling again and
-  replacing them. `[CE 17] [T] [WS]`
+- **M3. Refresh** selected entries by calling again and replacing them. The caller
+  selects them call by call (`refresh=True`), by whatever it knows, such as the label or
+  a tag. Each entry is replaced at most once per cache, so later calls in the same run
+  hit the new entry. `[CE 17] [T] [WS]`
 - ~~**M4. Dry run:** count misses and estimate their cost without calling.~~ `[CE 18]`
   Withdrawn on 2026-11-20. No project has one. In a multi-step run, every call after the
   first miss depends on the missing reply, so a dry run can't count them. A
@@ -407,8 +415,9 @@ that cache, which is what CI does. `tests/test_examples.py` runs each script in
 `python/examples/` in replay mode against its committed cache in `examples/cache/`. After
 changing an example, record its new entries with `LLMEMO_MODE=record` and commit them. Every live call in a run shares one $0.10
 `SpendLimit` (`tests/conftest.py`), and each call they pay for adds a row to this repo's
-ledger in `llm-spend/`. Commit the ledger along with the entries it paid for. To re-record an entry, delete its files and rerun in
-the codespace.
+ledger in `llm-spend/`. Commit the ledger along with the entries it paid for. To re-record an entry, pass
+`refresh=True` for that call in the codespace, or delete the entry file (find it with
+`grep -rl <entry ID> tests/cache`) and rerun.
 
 **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on GitHub Actions for
 every push to `main`, every pull request, and on demand from the Actions tab. It runs the
@@ -510,6 +519,10 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-29 | No key hash or text-file hash appears in results, hooks, ledgers, logs, or error messages. `CacheMiss` names label, variant, and attempt only, a failure with no entry is logged without an ID, and a damaged file is named only in `FormatError.file` | Logs and CI output are often public. If misses become hard to identify, find another way then |
 | 2026-11-29 | Readers accept only `entryFormat` 2. `assign_ids()` converts a format 1 cache, keeping each old ID in `previousEntryIds`, and is deprecated from the start (removed in 0.4.0). `Cache.entry_id()` is renamed `key_hash()` with no alias, and `CallInfo.entry_id` is `CallInfo.key_hash` | Only ConceptExpansion has format 1 caches, and it converts once. One entry schema keeps readers and `find()` simple, and old ledger rows still resolve |
 | 2026-11-30 | `Cache.verify()` (T5) returns a list of `Problem`s (path, code, message): the §8 checks on every entry and failure record, each stored key against its file name, every text and vector file, and locks, temporary files, and unexpected files. No secret scan yet. It never creates a cache | Bad-file errors will stop naming files (K11) and point here instead, so it has to exist first. A method, not a command-line tool, while T7 waits |
+| 2026-11-30 | Key hashes stay inside the store. `KeyHash` is a private opaque type whose `str`, `repr`, and formatting show `KeyHash(<hidden>)`. Only `reveal_key_hash()` gives the hex, and a test requires a `# key-hash-ok: <reason>` comment on every call. `Store` methods take an `EntryRef` or `KeyHash`, `Store.names()` is replaced by `entry_refs()` and `blob_names()`, and `FileStore` re-raises its `OSError`s without paths. `Cache.key_hash()`, `Entry.key_hash`, `CallInfo.key_hash`, `FormatError.file`, and `MemoryStore.files()` are gone | Makes K11 checkable: every place a key hash leaves its type is a marked line, and strict typing rejects a `KeyHash` where a string is expected. Nobody had a use for the hash itself |
+| 2026-11-30 | No message, warning, or exception names a cache file or prefix folder (3 hex digits of a hash are enough to rule out most wrong guesses). Bad-file errors say to run `Cache.verify()`, the one place that shows paths | Logs and CI output are often public |
+| 2026-11-30 | Refresh is a per-call `refresh=True`, replacing the `Cache(refresh=predicate)` option. Still once per key per `Cache`, and ignored in replay mode (with one warning) | The caller already knows which calls to refresh. No project used the predicate, and selecting by hash needed the key hash in `CallInfo` |
+| 2026-11-30 | No `previousEntryIds`. Refresh gives a new ID, and the old one finds nothing. The converter, renamed `convert_format_1()`, keeps each entry's key hash as its `entryId` (failure records get random IDs) and returns how many files it converted. It's marked with PEP 702's `@deprecated`, from `warnings` on Python 3.13 and a small shim on 3.12, so type checkers flag calls without a runtime dependency on `typing_extensions`. Replaces the 2026-11-29 decision about `assign_ids()` and `previousEntryIds` | An old ID would find the refreshed reply, which isn't the one it recorded, so not finding anything is more honest. Converted IDs were already public in ledgers, and keeping them means old ledger rows and run files match directly |
 
 ## Open questions
 
@@ -519,23 +532,16 @@ None right now.
 
 0. **Finish 0.3.0 on the `release-0.3.0` branch**, one reviewed commit per issue (see
    CLAUDE.md). #6 (`log_calls="misses"`), #5 (`Cache.entries()`), #7 (random entry
-   IDs, `entryFormat` 2), and `Cache.verify()` (T5) are done. Still to do, in this order:
-   1. **Keep key hashes inside the store.** A private `KeyHash` type whose only accessor
-      is `reveal_key_hash()`, called only where a `# key-hash-ok: <reason>` comment says
-      why (a test enforces this). `Store` methods take a `KeyHash`, so only the store
-      builds file names, and `Store.names()` becomes opaque entry references. The store
-      catches its own `OSError`s and re-raises them without paths. Remove
-      `Cache.key_hash()`, `Entry.key_hash`, `CallInfo.key_hash`, and `FormatError.file`.
-      Replace the `refresh` predicate with a per-call `refresh=True` (still once per
-      `Cache`), and reword M3 (`[CE 17]`). No message or warning names a file or prefix
-      folder; bad-file errors say to run `Cache.verify()`.
-   2. #8 `ClaudeCli.usage()` / `record_usage()` and the `subscription-usage` ledger row.
+   IDs, `entryFormat` 2), `Cache.verify()` (T5), and keeping key hashes inside the store
+   are done. Still to do, in this order:
+   1. #8 `ClaudeCli.usage()` / `record_usage()` and the `subscription-usage` ledger row.
       Keep every member of `rate_limit_info` as reported (the CLI also sends
       `overageStatus` and `overageDisabledReason`).
-   3. Release 0.3.0 (see Releasing), and tell ConceptExpansion what changes for it: run
-      `assign_ids` once on each cache, `entry_id()` is gone, `refresh` is a per-call flag,
-      `CacheMiss` no longer has `entry_id`, `Cache.verify()` exists, and K1 (`[CE 1]`), M2
-      (`[CE 16]`), and M3 (`[CE 17]`) are reworded.
+   2. Release 0.3.0 (see Releasing), and tell ConceptExpansion what changes for it: run
+      `convert_format_1` once on each cache, `Cache.entry_id()` is gone, `refresh` is a per-call
+      flag, `CacheMiss` no longer has `entry_id`, `Cache.entries()`, `find()`, and
+      `verify()` exist, and K1 (`[CE 1]`), M2 (`[CE 16]`), and M3 (`[CE 17]`) are
+      reworded.
 1. **Tell ConceptExpansion** what 0.2.0 changes for it. Don't edit that repo unless the
    owner asks:
    - Upgrade by running the install command in [Using llmemo](#using-llmemo) (`@v0.2.0`).
