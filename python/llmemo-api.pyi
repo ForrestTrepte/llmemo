@@ -410,12 +410,6 @@ class Vector:
     def __init__(self, values: Iterable[float], dtype: Literal['f64', 'f32'] = 'f64') -> None: ...
     def to_bytes(self) -> bytes: ...
 
-@deprecated('llmemo.convert_format_1 converts caches written by llmemo 0.2 or earlier, and will be removed in 0.4.0')
-def convert_format_1(cache: Cache | str | os.PathLike[str]) -> int:
-    """Rewrite every `entryFormat` 1 entry and failure record in a cache as format 2
-    (spec §5.5). Deprecated: it will be removed in llmemo 0.4.0.
-    """
-
 def git_code_version(cwd: str | os.PathLike[str] | None = None) -> str | None:
     """E2: the current commit's short hash, plus `-dirty` if there are uncommitted changes."""
 

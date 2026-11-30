@@ -26,7 +26,6 @@ from ._cache import (
     git_code_version,
 )
 from ._claude_cli import ClaudeCli, UsageReading, UsageWindow
-from ._convert import convert_format_1
 from ._errors import (
     BackendError,
     CacheMiss,
@@ -74,7 +73,6 @@ __all__ = [
     "UsageReading",
     "UsageWindow",
     "Vector",
-    "convert_format_1",
     "git_code_version",
     "read_ledgers",
     "summarize_spending",

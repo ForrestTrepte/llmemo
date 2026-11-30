@@ -13,7 +13,6 @@ from ._stored import HEX64, LoadBlob, Where, check_refs, from_stored, sha256_hex
 
 KEY_FORMAT = 1
 ENTRY_FORMAT = 2
-LEGACY_ENTRY_FORMAT = 1  # read only by convert_format_1 (§5.5)
 LAYOUT_FORMAT = 1
 
 DEFAULT_MAX_ENTRY_BYTES = 1024 * 1024  # §8
@@ -258,35 +257,30 @@ class Stored:
     raw: dict[str, Any]  # the whole parsed file
 
 
-def parse_entry(data: bytes, *, legacy: bool = False) -> Stored:
-    """§8 steps 3-5: parse an entry file and check its schema and content hash.
-
-    With `legacy`, only an `entryFormat` 1 entry is accepted, and its entry ID is ""
-    (for convert_format_1).
-    """
+def parse_entry(data: bytes) -> Stored:
+    """§8 steps 3-5: parse an entry file and check its schema and content hash."""
     entry = parse_json(data)
     if not isinstance(entry, dict):
         raise FormatError("schema", "entry isn't an object")
     if "entryFormat" not in entry:
         raise FormatError("schema", "no entryFormat")
     fmt = entry["entryFormat"]
-    want = LEGACY_ENTRY_FORMAT if legacy else ENTRY_FORMAT
-    if type(fmt) is not int or fmt != want:
+    if type(fmt) is not int or fmt != ENTRY_FORMAT:
         hint = ""
-        if fmt == LEGACY_ENTRY_FORMAT:
-            hint = " (written by llmemo 0.2 or earlier; convert the cache with llmemo.convert_format_1)"
+        if fmt == 1:  # §5.5
+            hint = (
+                " (written by llmemo 0.2 or earlier; convert it with llmemo 0.3's convert_format_1)"
+            )
         raise FormatError("unsupported-format", f"entryFormat {fmt!r}{hint}")
     has_reply, has_error = "reply" in entry, "error" in entry
     if has_reply == has_error:
         raise FormatError("schema", "an entry needs exactly one of reply and error")
     name: Where = "reply" if has_reply else "error"
-    required = {"entryFormat", "key", "contentSha256", "meta", name}
-    if not legacy:
-        required.add("entryId")
+    required = {"entryFormat", "entryId", "key", "contentSha256", "meta", name}
     if entry.keys() != required:
         raise FormatError("schema", f"entry members {sorted(entry)}")
-    entry_id = entry.get("entryId", "")
-    if not legacy and (not isinstance(entry_id, str) or not HEX64.fullmatch(entry_id)):
+    entry_id = entry["entryId"]
+    if not isinstance(entry_id, str) or not HEX64.fullmatch(entry_id):
         raise FormatError("schema", "entryId must be 64 lowercase hex digits")
     digest = entry["contentSha256"]
     if not isinstance(digest, str) or not HEX64.fullmatch(digest):
