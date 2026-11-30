@@ -2,12 +2,13 @@
 
 A record-and-replay cache for LLM calls, stored as plain files that are committed to git.
 
-**Status (2026-11-22): version 0.2.0 of the Python package is released** to the
+**Status (2026-11-30): version 0.3.0 of the Python package is released** to the
 [format spec](spec/README.md): keys and hashing, the stored form, file and memory stores,
-`call()`/`acall()`, record and replay modes, refresh, failures, stats, hooks, locking, and
-the spending limit and spending ledger, and the built-in Claude CLI and OpenRouter
-backends (A10). It passes every shared test vector. The maintenance tools (T3–T5) aren't
-written yet. This README holds the project's goals and requirements. The first implementation will be a Python package, and its first
+`call()`/`acall()`, record and replay modes, refresh, failures, stats, hooks, locking, the
+spending limit and spending ledger, random entry IDs (K11), listing, finding, and verifying
+entries, subscription usage readings (M8), and the built-in Claude CLI and OpenRouter
+backends (A10). It passes every shared test vector. Pruning (T3), the cost report (T4), and
+verify's secret scan (T5) aren't written yet. This README holds the project's goals and requirements. The first implementation will be a Python package, and its first
 user is [ConceptExpansion](https://github.com/ForrestTrepte/ConceptExpansion). A TypeScript
 package that reads and writes the same cache format may follow, in this same repository.
 
@@ -16,7 +17,7 @@ package that reads and writes the same cache format may follow, in this same rep
 Install the Python package from this repository. There's no PyPI release.
 
 ```
-uv add "llmemo @ git+https://github.com/ForrestTrepte/llmemo@v0.2.0#subdirectory=python"
+uv add "llmemo @ git+https://github.com/ForrestTrepte/llmemo@v0.3.0#subdirectory=python"
 ```
 
 Your `uv.lock` pins the exact commit. Change the tag in that command to upgrade. The package's
@@ -551,6 +552,7 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-30 | Attributes callers have a reason to read are read-only properties: `Cache.spend_limit`, `FileStore.root`, `SpendLimit.usd` and `spent_usd`, and `Ledger`'s `root`, `branch`, `developer`, `session`, `run`, and `path`. The rest are private, including `ClaudeCli`'s executable, timeout, and billing and `OpenRouter`'s key variable, URL, and timeout. `Cache.stats` returns a snapshot, and `Cache.reset_stats()` resets the totals. Exceptions keep plain attributes | A property can be added later without breaking anyone, but not removed. A snapshot can't be changed by accident, and reading it twice gives the same numbers |
 | 2026-11-30 | `OpenRouter(float32=True)` is replaced by `embeddings_dtype="f32"` (default `"f64"`), also a read-only property | Uses the same values as `Vector(dtype=...)`, and names what it applies to. Nobody uses OpenRouter embeddings yet |
 | 2026-11-30 | `SpendLimit.check()` and `charge()`, `Stats.add()`, `Totals.add()`, and `Ledger.record_call()` are private. `ClaudeCli.usage()` and `record_usage()` take `spend_limit=` (a `SpendLimit`, such as a cache's `spend_limit`), which they check before probing and charge with the probe's cost | Only llmemo calls them, and a caller who charged a cached call would count it twice. The probe was the one paid call outside a `Cache` that needed the limit. If callers need to charge their own uncached calls, `check()`/`charge()` can be made public again without breaking anyone |
+| 2026-11-30 | Version 0.3.0, tagged `v0.3.0` | It changes the entry format (`entryFormat` 2), removes `Cache.entry_id()` and the `refresh` predicate, and adds entry listing, `verify()`, usage readings, and a reviewed public API |
 
 ## Open questions
 
@@ -558,29 +560,28 @@ None right now.
 
 ## Next steps
 
-0. **Finish 0.3.0 on the `release-0.3.0` branch**, one reviewed commit per issue (see
-   CLAUDE.md). #6 (`log_calls="misses"`), #5 (`Cache.entries()`), #7 (random entry
-   IDs, `entryFormat` 2), `Cache.verify()` (T5), keeping key hashes inside the store,
-   and #8 (`ClaudeCli.usage()` / `record_usage()`) are done. Still to do:
-   1. Release 0.3.0 (see Releasing), and tell ConceptExpansion what changes for it: run
-      `convert_format_1` once on each cache, `Cache.entry_id()` is gone, `refresh` is a per-call
-      flag, `CacheMiss` no longer has `entry_id`, `Cache.entries()`, `find()`,
-      `verify()`, and `ClaudeCli.record_usage()` exist, `Mode`, `Failures`, and `LogCalls` are
-      exported, `Cache` options such as `store`, `tags`, and `ledger` are no longer attributes
-      (`Cache.mode` is read-only), `Cache.stats` is a snapshot (use `reset_stats()`),
-      `OpenRouter(float32=True)` is now `embeddings_dtype="f32"`,
-      `record_usage()` takes `spend_limit=`, and K1 (`[CE 1]`), M2
-      (`[CE 16]`), and M3 (`[CE 17]`) are reworded.
-1. **Tell ConceptExpansion** what 0.2.0 changes for it. Don't edit that repo unless the
-   owner asks:
-   - Upgrade by running the install command in [Using llmemo](#using-llmemo) (`@v0.2.0`).
+0. **Merge `release-0.3.0` into `main`** through a pull request, then tag the merge commit
+   `v0.3.0` and push the tag (see Releasing). The install commands already say `@v0.3.0`.
+1. **Tell ConceptExpansion** what 0.2.0 and 0.3.0 change for it. Don't edit that repo
+   unless the owner asks:
+   - Upgrade by running the install command in [Using llmemo](#using-llmemo) (`@v0.3.0`).
+   - Run `convert_format_1` once on each cache. It's deprecated and goes away in 0.4.0.
    - Catch `UsageLimitReached` to stop at a usage limit and resume after `resets_at`.
    - Its ledger now goes in one file named after git's `user.name`. It should concatenate
      its `ForrestTrepte.jsonl` and `Forrest-Trepte.jsonl` on each branch. Rows don't hold
      the developer, so that's safe.
-   - Replaying before the first recording now raises `CacheMiss`, not `FormatError`.
+   - Replaying before the first recording raises `CacheMiss`, not `FormatError`, and
+     `CacheMiss` no longer has `entry_id`.
+   - `Cache.entry_id()` is gone, and `refresh` is a per-call flag (`refresh=True`).
+   - New: `Cache.entries()`, `find()`, `verify()`, `reset_stats()`, `log_calls="misses"`,
+     and `ClaudeCli.record_usage()` (pass `spend_limit=cache.spend_limit`). `Mode`,
+     `Failures`, and `LogCalls` are exported.
+   - `Cache.stats` is a snapshot. `Cache` options such as `store`, `tags`, and `ledger`
+     are no longer attributes, and `Cache.mode` and `spend_limit` are read-only.
+   - `OpenRouter(float32=True)` is now `embeddings_dtype="f32"`.
+   - K1 (`[CE 1]`), M2 (`[CE 16]`), and M3 (`[CE 17]`) are reworded.
 2. **Maintenance tools:** a spending report from the ledgers (`summarize_spending`
    exists; compare it with the latest `key-total` row, which `OpenRouter.record_key_total`
-   writes, to show unseen spending), prune (T3, from hashes collected by `on_entry_used`),
+   writes, to show unseen spending), prune (T3, from IDs collected by `on_entry_used`),
    a cost and latency report (T4, from `Stats`), and verify's scan for known secret
    values (T5).
