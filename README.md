@@ -71,7 +71,8 @@ Things to know:
   `claude.record_usage(ledger, source="run my-run start")` before the run's first call,
   and again with `"… end"` in a `finally`. Each writes a reading of every limit window to
   the ledger (M8). A probe costs about $0.0002 API-equivalent and a few seconds, and
-  covers the whole account, so skip it when a run only replays.
+  covers the whole account, so skip it when a run only replays. To count the probes
+  against the run's spending limit, pass `spend_limit=cache.spend_limit`.
 - **Re-record a call** with `refresh=True` on that call. It's replaced once per `Cache`,
   and later calls in the run hit the new entry.
 - **If the cache is damaged**, errors don't name the file, since file names are hashes of
@@ -549,6 +550,7 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-30 | Constructor options that llmemo only reads internally are private: `Cache`'s store, failures, tags, `recorded_by`, `code_version`, hooks, ledger, and size limits, `FileStore`'s lock and poll timings, and `SpendLimit`'s warned flag. `Cache.mode` is a read-only property | Changing them after construction isn't supported. `mode` stays readable because `LLMEMO_MODE` can override the code, so it's the only way to learn the actual mode |
 | 2026-11-30 | Attributes callers have a reason to read are read-only properties: `Cache.spend_limit`, `FileStore.root`, `SpendLimit.usd` and `spent_usd`, and `Ledger`'s `root`, `branch`, `developer`, `session`, `run`, and `path`. The rest are private, including `ClaudeCli`'s executable, timeout, and billing and `OpenRouter`'s key variable, URL, and timeout. `Cache.stats` returns a snapshot, and `Cache.reset_stats()` resets the totals. Exceptions keep plain attributes | A property can be added later without breaking anyone, but not removed. A snapshot can't be changed by accident, and reading it twice gives the same numbers |
 | 2026-11-30 | `OpenRouter(float32=True)` is replaced by `embeddings_dtype="f32"` (default `"f64"`), also a read-only property | Uses the same values as `Vector(dtype=...)`, and names what it applies to. Nobody uses OpenRouter embeddings yet |
+| 2026-11-30 | `SpendLimit.check()` and `charge()`, `Stats.add()`, `Totals.add()`, and `Ledger.record_call()` are private. `ClaudeCli.usage()` and `record_usage()` take `spend_limit=` (a `SpendLimit`, such as a cache's `spend_limit`), which they check before probing and charge with the probe's cost | Only llmemo calls them, and a caller who charged a cached call would count it twice. The probe was the one paid call outside a `Cache` that needed the limit. If callers need to charge their own uncached calls, `check()`/`charge()` can be made public again without breaking anyone |
 
 ## Open questions
 
@@ -566,7 +568,8 @@ None right now.
       `verify()`, and `ClaudeCli.record_usage()` exist, `Mode`, `Failures`, and `LogCalls` are
       exported, `Cache` options such as `store`, `tags`, and `ledger` are no longer attributes
       (`Cache.mode` is read-only), `Cache.stats` is a snapshot (use `reset_stats()`),
-      `OpenRouter(float32=True)` is now `embeddings_dtype="f32"`, and K1 (`[CE 1]`), M2
+      `OpenRouter(float32=True)` is now `embeddings_dtype="f32"`,
+      `record_usage()` takes `spend_limit=`, and K1 (`[CE 1]`), M2
       (`[CE 16]`), and M3 (`[CE 17]`) are reworded.
 1. **Tell ConceptExpansion** what 0.2.0 changes for it. Don't edit that repo unless the
    owner asks:

@@ -23,6 +23,7 @@ from typing import Any
 from ._cache import Reply, Usage, default_recorded_by
 from ._errors import BackendError, UsageLimitReached, _utc_iso
 from ._ledger import Ledger
+from ._stats import SpendLimit
 
 log = logging.getLogger("llmemo")
 
@@ -394,14 +395,23 @@ class ClaudeCli:
 
     # Usage probes (#8, spec/backends.md §1.5) ----------------------------------------------
 
-    def usage(self, *, model: str = PROBE_MODEL) -> UsageReading | None:
+    def usage(
+        self, *, model: str = PROBE_MODEL, spend_limit: SpendLimit | None = None
+    ) -> UsageReading | None:
         """Make one small call, outside any cache, and return how much of the
         subscription's usage limits the account has used. None, with a warning, if the
-        CLI gave no reading. It never raises, except when `claude` can't be run at all.
+        CLI gave no reading.
 
         It costs about $0.0002 API-equivalent and a sliver of the limits, and takes a few
-        seconds. Probe only when recording: a replay makes no calls.
+        seconds. Probe only when recording: a replay makes no calls. To count the probe
+        against a run's spending limit (M6), pass that `SpendLimit`, e.g. a cache's
+        `spend_limit`: a probe past the limit raises `SpendLimitExceeded` without calling,
+        as a cache does. Otherwise it raises only when `claude` can't be run at all.
         """
+        if spend_limit is not None:
+            if not isinstance(spend_limit, SpendLimit):
+                raise TypeError("spend_limit must be a SpendLimit, such as a cache's spend_limit")
+            spend_limit._check()
         request = ClaudeCli.request(model, "Reply with: ok", system="Reply with one word.")
         args, stdin = self._prepare(request, output_format="stream-json")
         at = datetime.now(UTC)
@@ -420,16 +430,25 @@ class ClaudeCli:
             except subprocess.TimeoutExpired:
                 log.warning("llmemo: the usage probe took over %s s", self._timeout_s)
                 return None
-        return _parse_usage(done.stdout, done.returncode, at)
+        reading = _parse_usage(done.stdout, done.returncode, at)
+        if spend_limit is not None and reading is not None:
+            spend_limit._charge(reading.probe_cost_usd)
+        return reading
 
     def record_usage(
-        self, ledger: Ledger, *, source: str | None = None, model: str = PROBE_MODEL
+        self,
+        ledger: Ledger,
+        *,
+        source: str | None = None,
+        model: str = PROBE_MODEL,
+        spend_limit: SpendLimit | None = None,
     ) -> UsageReading | None:
         """Take a reading with `usage()` and append it to the ledger as a
         `subscription-usage` row (spec/format.md §10.2). Writes nothing if there's no
         reading. Call it before a run's first call and again in a `finally`, with a
-        `source` such as `"run my-run start"`, and compare each window's utilization."""
-        reading = self.usage(model=model)
+        `source` such as `"run my-run start"`, and compare each window's utilization.
+        `spend_limit` is as for `usage()`."""
+        reading = self.usage(model=model, spend_limit=spend_limit)
         if reading is not None:
             ledger.append(reading.to_row(source=source))
         return reading

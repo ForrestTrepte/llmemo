@@ -93,16 +93,17 @@ class ClaudeCli:
     def __call__(self, request: Any) -> Reply: ...
     async def acall(self, request: Any) -> Reply:
         """The async form, for `Cache.acall`."""
-    def usage(self, *, model: str = 'claude-haiku-5-5') -> UsageReading | None:
+    def usage(self, *, model: str = 'claude-haiku-5-5', spend_limit: SpendLimit | None = None) -> UsageReading | None:
         """Make one small call, outside any cache, and return how much of the
         subscription's usage limits the account has used. None, with a warning, if the
-        CLI gave no reading. It never raises, except when `claude` can't be run at all.
+        CLI gave no reading.
         """
-    def record_usage(self, ledger: Ledger, *, source: str | None = None, model: str = 'claude-haiku-5-5') -> UsageReading | None:
+    def record_usage(self, ledger: Ledger, *, source: str | None = None, model: str = 'claude-haiku-5-5', spend_limit: SpendLimit | None = None) -> UsageReading | None:
         """Take a reading with `usage()` and append it to the ledger as a
         `subscription-usage` row (spec/format.md §10.2). Writes nothing if there's no
         reading. Call it before a run's first call and again in a `finally`, with a
         `source` such as `"run my-run start"`, and compare each window's utilization.
+        `spend_limit` is as for `usage()`.
         """
     def version(self) -> str | None:
         """`claude --version`, run once per ClaudeCli. None if it fails."""
@@ -181,8 +182,6 @@ class Ledger:
         """The file rows are appended to: `<root>/<branch>/<developer>.jsonl`."""
     def append(self, row: dict[str, Any]) -> None:
         """Add `ledgerFormat`, `session`, and `run`, check the row, and append it (§10.3)."""
-    def record_call(self, *, entry_id: str, attempt: int, cost_usd: float, at: str, by: str, label: str | None = None, variant: str | None = None, model: str | None = None, billing: str | None = None, code_version: str | None = None, duplicate: bool = False) -> None:
-        """A `call` row. The Cache writes these for every backend call that reports a cost."""
     def record_key_total(self, provider: str, usage_usd: float, *, limit_usd: float | None = None, source: str | None = None, by: str | None = None) -> None:
         """A `key-total` row: an API key's total spending as the provider reports it."""
 
@@ -287,9 +286,6 @@ class SpendLimit:
     def usd(self) -> float: ...
     @property
     def spent_usd(self) -> float: ...
-    def check(self) -> None: ...
-    def charge(self, cost_usd: float | None) -> bool:
-        """Add a call's cost. Returns False if the cost was unknown."""
 
 class SpendLimitExceeded(LlmemoError):
     """The run's spending limit was reached, so the backend wasn't called (M6)."""
@@ -303,7 +299,6 @@ class Spending:
 class Stats:
     """Running totals of hits, misses, cost, latency, and tokens, by label and served model."""
     def __init__(self) -> None: ...
-    def add(self, label: str | None, meta: dict[str, Any], cached: bool) -> None: ...
     @property
     def total(self) -> Totals: ...
     def by_label(self) -> dict[str | None, Totals]: ...
@@ -363,7 +358,6 @@ class Totals:
     @property
     def cost_without_cache_usd(self) -> float:
         """What the run would have cost if nothing had been cached (Goal 6)."""
-    def add(self, meta: dict[str, Any], cached: bool) -> None: ...
     def __add__(self, other: Totals) -> Totals: ...
     def to_json(self) -> dict[str, Any]: ...
     @classmethod

@@ -109,7 +109,7 @@ def test_parallel_appends_dont_interleave(tmp_path: Path) -> None:
     def write(n: int) -> None:
         ledger = Ledger(tmp_path, branch="main", developer="dev", run=f"run-{n}")
         for i in range(50):
-            ledger.record_call(
+            ledger._record_call(
                 entry_id="0" * 64, attempt=i, cost_usd=0.001, at="2026-11-21T00:00:00.000Z", by="ci"
             )
 
@@ -194,7 +194,7 @@ def test_summarize_spending(tmp_path: Path) -> None:
     for branch, developer, costs in (("main", "a", [1, 2]), ("main", "b", [4]), ("x", "a", [8])):
         ledger = Ledger(tmp_path, branch=branch, developer=developer)
         for c in costs:
-            ledger.record_call(
+            ledger._record_call(
                 entry_id="1" * 64, attempt=0, cost_usd=c, at="2026-11-21T00:00:00.000Z", by="ci"
             )
     ledger.record_key_total("openrouter", 99.0, limit_usd=100, source="test")

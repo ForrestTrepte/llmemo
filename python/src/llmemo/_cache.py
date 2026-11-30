@@ -638,7 +638,7 @@ class Cache:
             result = Result(None, True, stored.entry_id, stored.meta, info, content)
         else:
             result = Result(content, True, stored.entry_id, stored.meta, info)
-        self._stats.add(info.label, stored.meta, cached=True)
+        self._stats._add(info.label, stored.meta, cached=True)
         if self._log_hits:
             self._log_line("hit", result)
         if self._on_entry_used:
@@ -649,7 +649,7 @@ class Cache:
 
     def _before_call(self, info: CallInfo) -> float:
         if self._spend_limit is not None:
-            self._spend_limit.check()
+            self._spend_limit._check()
         if self._before_record:
             self._before_record(info)
         return time.monotonic()
@@ -703,7 +703,7 @@ class Cache:
         limit = self._spend_limit
         if (
             limit is not None
-            and not limit.charge(reply.cost_usd)
+            and not limit._charge(reply.cost_usd)
             and not limit._warned_unknown_cost
         ):
             limit._warned_unknown_cost = True
@@ -750,7 +750,7 @@ class Cache:
         if stored.content_name == "error":
             raise ReplayedError(stored.entry_id, content)
         result = Result(content, False, stored.entry_id, stored.meta, info)
-        self._stats.add(info.label, meta, cached=False)
+        self._stats._add(info.label, meta, cached=False)
         self._log_line("recorded", result)
         if self._after_record:
             self._after_record(result)
@@ -764,7 +764,7 @@ class Cache:
         cost = meta.get("costUsd")
         if self._ledger is None or not isinstance(cost, (int, float)):
             return
-        self._ledger.record_call(
+        self._ledger._record_call(
             entry_id=entry_id,
             attempt=info.attempt,
             cost_usd=cost,

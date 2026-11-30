@@ -27,6 +27,8 @@ from llmemo import (
     Ledger,
     MemoryStore,
     OpenRouter,
+    SpendLimit,
+    SpendLimitExceeded,
     UsageLimitReached,
     UsageWindow,
 )
@@ -351,6 +353,21 @@ def test_record_usage_writes_a_row(tmp_path: Path, args_file: Path) -> None:
     }
     assert row["windows"]["seven_day_opus"] == {"utilization": 0.5, "status": "allowed"}
     assert row["overageDisabledReason"] == "out_of_credits" and row["isUsingOverage"] is False
+
+
+def test_usage_probe_charges_the_spend_limit(tmp_path: Path, args_file: Path) -> None:
+    """M6: a probe counts against the limit it's given, and doesn't run past it."""
+    cli = probe_cli(tmp_path, PROBE_LINES)
+    limit = SpendLimit(0.0002)
+    assert cli.usage(spend_limit=limit) is not None
+    assert limit.spent_usd == 0.0001934
+    cli.usage(spend_limit=limit)  # still under the limit before this call
+    args_file.unlink()
+    with pytest.raises(SpendLimitExceeded):
+        cli.usage(spend_limit=limit)
+    assert not args_file.exists()  # the CLI wasn't run
+    with pytest.raises(TypeError, match="SpendLimit"):
+        cli.usage(spend_limit=1.0)  # type: ignore[arg-type]
 
 
 def test_failure_saved(tmp_path: Path) -> None:

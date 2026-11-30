@@ -162,9 +162,7 @@ def test_no_secret_in_the_cache_or_ledger(ledger: Ledger) -> None:
 )
 def test_claude_cli_usage_probe(spend_limit: SpendLimit, ledger: Ledger) -> None:
     """#8: one real probe, read and recorded in this repo's ledger (M7)."""
-    spend_limit.check()
-    reading = claude.record_usage(ledger, source="llmemo live tests")
+    reading = claude.record_usage(ledger, source="llmemo live tests", spend_limit=spend_limit)
     assert reading is not None, "the CLI reported no usage; is it logged in to a subscription?"
-    spend_limit.charge(reading.probe_cost_usd)
     assert reading.windows, "a subscription reports at least one window"
     assert all(w.utilization is None or 0 <= w.utilization <= 2 for w in reading.windows.values())

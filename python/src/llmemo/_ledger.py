@@ -251,7 +251,7 @@ class Ledger:
             finally:
                 os.close(fd)
 
-    def record_call(
+    def _record_call(
         self,
         *,
         entry_id: str,

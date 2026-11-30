@@ -34,7 +34,7 @@ class Totals:
         """What the run would have cost if nothing had been cached (Goal 6)."""
         return self.cached_cost_usd + self.uncached_cost_usd
 
-    def add(self, meta: dict[str, Any], cached: bool) -> None:
+    def _add(self, meta: dict[str, Any], cached: bool) -> None:
         prefix = "cached" if cached else "uncached"
         if cached:
             self.hits += 1
@@ -82,11 +82,11 @@ class Stats:
         self._mutex = threading.Lock()
         self._groups: dict[tuple[str | None, str | None], Totals] = {}
 
-    def add(self, label: str | None, meta: dict[str, Any], cached: bool) -> None:
+    def _add(self, label: str | None, meta: dict[str, Any], cached: bool) -> None:
         model = meta.get("servedModel")
         group = (label, model if isinstance(model, str) else None)
         with self._mutex:
-            self._groups.setdefault(group, Totals()).add(meta, cached)
+            self._groups.setdefault(group, Totals())._add(meta, cached)
 
     def _sum(self, by: int | None) -> dict[Any, Totals]:
         out: dict[Any, Totals] = {}
@@ -167,7 +167,7 @@ class SpendLimit:
     def spent_usd(self) -> float:
         return self._spent_usd
 
-    def check(self) -> None:
+    def _check(self) -> None:
         with self._mutex:
             if self._spent_usd >= self._usd:
                 raise SpendLimitExceeded(
@@ -175,7 +175,7 @@ class SpendLimit:
                     f" ${self._spent_usd:.4f}, and its limit is ${self._usd:.4f}"
                 )
 
-    def charge(self, cost_usd: float | None) -> bool:
+    def _charge(self, cost_usd: float | None) -> bool:
         """Add a call's cost. Returns False if the cost was unknown."""
         with self._mutex:
             if cost_usd is None:
