@@ -139,7 +139,8 @@ _VERIFY = "Cache.verify() finds the damaged file"
 
 
 class Entry:
-    """One entry in a cache, as `Cache.entries()` lists it.
+    """One entry in a cache, as `Cache.entries()` and `Cache.find()` return it. Don't
+    construct one: its constructor takes private types that may change in any release.
 
     The entry file has been read and checked (spec §8 steps 2-5) when it's listed. `key`,
     `reply`, and `error` read their text and vector files when first used, so listing

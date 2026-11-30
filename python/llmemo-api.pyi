@@ -85,7 +85,9 @@ class ClaudeCli:
         """`claude --version`, run once per ClaudeCli. None if it fails."""
 
 class Entry:
-    """One entry in a cache, as `Cache.entries()` lists it."""
+    """One entry in a cache, as `Cache.entries()` and `Cache.find()` return it. Don't
+    construct one: its constructor takes private types that may change in any release.
+    """
     def __init__(self, ref: EntryRef, stored: Stored, load: Callable[[str], bytes]) -> None: ...
     @cached_property
     def key(self) -> dict[str, Any]: ...
