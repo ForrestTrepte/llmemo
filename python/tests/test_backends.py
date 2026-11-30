@@ -430,16 +430,21 @@ def test_openrouter_sends_body_and_key(server: Server) -> None:
     assert reply.usage.to_json() == {"inputTokens": 3, "outputTokens": 1, "cacheReadTokens": 2}
 
 
-def test_openrouter_float32(server: Server) -> None:
+def test_openrouter_embeddings_f32(server: Server) -> None:
     server.body = {"data": [{"embedding": [0.1, 0.2]}, {"embedding": "AAAA"}]}
     request = OpenRouter.embeddings_request({"model": "x/e", "input": ["a", "b"]})
     store = MemoryStore()
     result = Cache(store, mode="record").call(
-        request, OpenRouter(base_url=server.url, float32=True)
+        request, OpenRouter(base_url=server.url, embeddings_dtype="f32")
     )
     assert any(name.endswith(".f32") for name in store._blobs)
     assert result.reply["data"][0]["embedding"] == pytest.approx([0.1, 0.2], rel=1e-7)
     assert result.reply["data"][1]["embedding"] == "AAAA"
+
+
+def test_openrouter_rejects_unknown_dtype() -> None:
+    with pytest.raises(ValueError, match="embeddings_dtype"):
+        OpenRouter(embeddings_dtype="f16")  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("status", [401, 200])

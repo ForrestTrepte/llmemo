@@ -70,8 +70,9 @@ class OpenRouter:
 
     The body is sent as given and the reply body is stored unchanged (E1). In embedding
     replies, each `embedding` array is stored as a binary vector file (S12): float64 by
-    default, or float32 with `float32=True`. The key never reaches a file: it is sent only
-    in a header, and error messages are taken from the reply body with the key removed (E4).
+    default, or float32 with `embeddings_dtype="f32"`. The key never reaches a file: it is
+    sent only in a header, and error messages are taken from the reply body with the key
+    removed (E4).
     """
 
     def __init__(
@@ -80,12 +81,19 @@ class OpenRouter:
         api_key_env: str = "OPENROUTER_API_KEY",
         base_url: str = DEFAULT_BASE_URL,
         timeout_s: float = 120,
-        float32: bool = False,
+        embeddings_dtype: Literal["f64", "f32"] = "f64",
     ) -> None:
+        if embeddings_dtype not in ("f64", "f32"):
+            raise ValueError(f"embeddings_dtype must be 'f64' or 'f32', not {embeddings_dtype!r}")
         self._api_key_env = api_key_env
         self._base_url: str = base_url.rstrip("/")
         self._timeout_s = timeout_s
-        self.dtype: Literal["f64", "f32"] = "f32" if float32 else "f64"
+        self._embeddings_dtype: Literal["f64", "f32"] = embeddings_dtype
+
+    @property
+    def embeddings_dtype(self) -> Literal["f64", "f32"]:
+        """How embedding vectors are stored (S12): `f64` (exact) or `f32` (half the size)."""
+        return self._embeddings_dtype
 
     def __repr__(self) -> str:
         return f"OpenRouter(base_url={self._base_url!r})"
@@ -217,5 +225,5 @@ class OpenRouter:
             for item in data:
                 # A base64 embedding (encoding_format "base64") is a string, kept as is.
                 if isinstance(item, dict) and isinstance(item.get("embedding"), list):
-                    item["embedding"] = Vector(item["embedding"], self.dtype)
+                    item["embedding"] = Vector(item["embedding"], self._embeddings_dtype)
         return self._chat_reply(body)

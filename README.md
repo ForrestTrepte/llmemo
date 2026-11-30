@@ -548,6 +548,7 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-30 | `Mode`, `Failures`, and `LogCalls` (the `Literal` aliases for `Cache`'s options) are exported | Strict callers can annotate a variable they pass to `Cache(...)` |
 | 2026-11-30 | Constructor options that llmemo only reads internally are private: `Cache`'s store, failures, tags, `recorded_by`, `code_version`, hooks, ledger, and size limits, `FileStore`'s lock and poll timings, and `SpendLimit`'s warned flag. `Cache.mode` is a read-only property | Changing them after construction isn't supported. `mode` stays readable because `LLMEMO_MODE` can override the code, so it's the only way to learn the actual mode |
 | 2026-11-30 | Attributes callers have a reason to read are read-only properties: `Cache.spend_limit`, `FileStore.root`, `SpendLimit.usd` and `spent_usd`, and `Ledger`'s `root`, `branch`, `developer`, `session`, `run`, and `path`. The rest are private, including `ClaudeCli`'s executable, timeout, and billing and `OpenRouter`'s key variable, URL, and timeout. `Cache.stats` returns a snapshot, and `Cache.reset_stats()` resets the totals. Exceptions keep plain attributes | A property can be added later without breaking anyone, but not removed. A snapshot can't be changed by accident, and reading it twice gives the same numbers |
+| 2026-11-30 | `OpenRouter(float32=True)` is replaced by `embeddings_dtype="f32"` (default `"f64"`), also a read-only property | Uses the same values as `Vector(dtype=...)`, and names what it applies to. Nobody uses OpenRouter embeddings yet |
 
 ## Open questions
 
@@ -564,7 +565,8 @@ None right now.
       flag, `CacheMiss` no longer has `entry_id`, `Cache.entries()`, `find()`,
       `verify()`, and `ClaudeCli.record_usage()` exist, `Mode`, `Failures`, and `LogCalls` are
       exported, `Cache` options such as `store`, `tags`, and `ledger` are no longer attributes
-      (`Cache.mode` is read-only), `Cache.stats` is a snapshot (use `reset_stats()`), and K1 (`[CE 1]`), M2
+      (`Cache.mode` is read-only), `Cache.stats` is a snapshot (use `reset_stats()`),
+      `OpenRouter(float32=True)` is now `embeddings_dtype="f32"`, and K1 (`[CE 1]`), M2
       (`[CE 16]`), and M3 (`[CE 17]`) are reworded.
 1. **Tell ConceptExpansion** what 0.2.0 changes for it. Don't edit that repo unless the
    owner asks:

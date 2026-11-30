@@ -220,8 +220,10 @@ class OpenRouter:
     """Calls OpenRouter's HTTP API (A10). The API key is read from the environment
     variable `api_key_env` when a call is made, so replaying needs no key.
     """
-    dtype: Literal['f64', 'f32']
-    def __init__(self, *, api_key_env: str = 'OPENROUTER_API_KEY', base_url: str = 'https://openrouter.ai/api/v1', timeout_s: float = 120, float32: bool = False) -> None: ...
+    def __init__(self, *, api_key_env: str = 'OPENROUTER_API_KEY', base_url: str = 'https://openrouter.ai/api/v1', timeout_s: float = 120, embeddings_dtype: Literal['f64', 'f32'] = 'f64') -> None: ...
+    @property
+    def embeddings_dtype(self) -> Literal['f64', 'f32']:
+        """How embedding vectors are stored (S12): `f64` (exact) or `f32` (half the size)."""
     @staticmethod
     def chat_request(body: Mapping[str, Any]) -> dict[str, Any]:
         """A request for `POST /chat/completions` with this body (spec/backends.md §2.1)."""
