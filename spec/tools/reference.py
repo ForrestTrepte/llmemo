@@ -657,6 +657,19 @@ _ROW_KINDS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
         {"provider": str, "usageUsd": float},
         {"limitUsd": float, "source": str},
     ),
+    "subscription-usage": (
+        {"provider": str, "windows": dict},
+        {
+            "status": str,
+            "limitType": str,
+            "resetsAt": str,
+            "isUsingOverage": bool,
+            "overageStatus": str,
+            "overageDisabledReason": str,
+            "probeCostUsd": float,
+            "source": str,
+        },
+    ),
 }
 
 
@@ -679,7 +692,21 @@ def _member_ok(v: object, t: object) -> bool:
         return not isinstance(v, bool) and isinstance(v, int) and v >= 0
     if t is bool:
         return isinstance(v, bool)
+    if t is dict:
+        return isinstance(v, dict)
     return isinstance(v, str)
+
+
+def _check_windows(windows: dict[str, Any]) -> None:
+    """The windows of a subscription-usage row (§10.2). Unknown members are ignored."""
+    for window in windows.values():
+        if not isinstance(window, dict):
+            raise FormatError("schema", "row window")
+        for name, t in (("utilization", float), ("resetsAt", str), ("status", str)):
+            if name in window and not _member_ok(window[name], t):
+                raise FormatError("schema", f"row window {name}")
+        if "resetsAt" in window and not TIMESTAMP.fullmatch(window["resetsAt"]):
+            raise FormatError("schema", "row window resetsAt")
 
 
 def check_row(row: object) -> bool:
@@ -704,6 +731,10 @@ def check_row(row: object) -> bool:
         raise FormatError("schema", "row at")
     if row["kind"] == "call" and not HEX64.fullmatch(row["entryId"]):
         raise FormatError("schema", "row entryId")
+    if row["kind"] == "subscription-usage":
+        _check_windows(row["windows"])
+        if "resetsAt" in row and not TIMESTAMP.fullmatch(row["resetsAt"]):
+            raise FormatError("schema", "row resetsAt")
     return True
 
 

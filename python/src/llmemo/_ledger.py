@@ -46,6 +46,18 @@ def _entry_id(v: object) -> bool:
     return type(v) is str and HEX64.fullmatch(v) is not None
 
 
+def _window(v: object) -> bool:
+    """One limit window of a subscription-usage row. Unknown members are ignored."""
+    if not isinstance(v, dict):
+        return False
+    checks = {"utilization": _nonneg_number, "resetsAt": _timestamp, "status": _str}
+    return all(ok(v[name]) for name, ok in checks.items() if name in v)
+
+
+def _windows(v: object) -> bool:
+    return isinstance(v, dict) and all(_window(w) for w in v.values())
+
+
 _COMMON = {"at": _timestamp, "by": _str}
 _OPTIONAL_COMMON = {"session": _str, "run": _str}
 _KINDS = {
@@ -63,6 +75,19 @@ _KINDS = {
     "key-total": (
         {"provider": _str, "usageUsd": _nonneg_number},
         {"limitUsd": _nonneg_number, "source": _str},
+    ),
+    "subscription-usage": (
+        {"provider": _str, "windows": _windows},
+        {
+            "status": _str,
+            "limitType": _str,
+            "resetsAt": _timestamp,
+            "isUsingOverage": lambda v: type(v) is bool,
+            "overageStatus": _str,
+            "overageDisabledReason": _str,
+            "probeCostUsd": _nonneg_number,
+            "source": _str,
+        },
     ),
 }
 

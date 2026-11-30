@@ -663,7 +663,7 @@ followed by one LF. Values follow §1. Every row has these members:
 | Member | Required | Value |
 |---|---|---|
 | `ledgerFormat` | yes | `1` |
-| `kind` | yes | `call` or `key-total`, below |
+| `kind` | yes | `call`, `key-total`, or `subscription-usage`, below |
 | `at` | yes | A timestamp, as `meta.recordedAt` (§5.4) |
 | `by` | yes | Who ran it, as `meta.recordedBy` (§5.4) |
 | `session` | no | An identifier for the interactive session, e.g. the Claude Code session ID |
@@ -699,6 +699,29 @@ llmemo). Its other members:
 | `limitUsd` | no | Non-negative number: the key's spending limit, if it has one |
 | `source` | no | A string saying what took the snapshot, e.g. `record-run` |
 
+A **`subscription-usage` row** is a reading of how much of a subscription's usage limits
+the account has used, from a small probe call made on purpose (e.g. at the start and end
+of a run). Pairing a run's readings shows what share of each limit it used. Its other
+members:
+
+| Member | Required | Value |
+|---|---|---|
+| `provider` | yes | A string, e.g. `claude-cli` ([backends.md](backends.md) §1.5) |
+| `windows` | yes | An object with one member per limit window, named as the provider names it (e.g. `five_hour`, `seven_day`). Each is an object with any of `utilization` (a non-negative number: the share of the window used, where `1` is all of it), `resetsAt` (a timestamp, as `at`), and `status` (a string). Empty when the provider reported no windows, e.g. when it refused the probe |
+| `status` | no | A string: the provider's overall status, e.g. `allowed` or `rejected` |
+| `limitType` | no | A string: the window the provider says is limiting, e.g. `five_hour` |
+| `resetsAt` | no | A timestamp: when that window resets |
+| `isUsingOverage` | no | `true` or `false`: whether calls are being billed beyond the plan |
+| `overageStatus` | no | A string, as the provider reports it |
+| `overageDisabledReason` | no | A string, as the provider reports it |
+| `probeCostUsd` | no | Non-negative number: what the probe call itself cost, as `costUsd` (the probe gets no `call` row, since nothing is cached) |
+| `source` | no | A string saying what took the reading, e.g. `run my-run start` |
+
+A reading covers the whole account, including anything else using it at the same time.
+A report comparing two readings should skip a window whose `resetsAt` changed between
+them, since the window reset in between. Readers ignore members of a window they don't
+know.
+
 Optional members are absent when unknown, never `null`. A row never contains secrets.
 
 ### 10.3 Writing and reading
@@ -715,7 +738,7 @@ with `core.autocrlf`), and skips empty lines. Each line is parsed as §6.2 says.
   `ledgerFormat` other than 1 is `unsupported-format`.
 - A row whose `kind` the reader doesn't know is skipped, as are members it doesn't know.
   So new kinds and optional members can be added without a format change.
-- A `call` or `key-total` row with a missing required member, or a member of the wrong
-  type, is a `schema` error.
+- A `call`, `key-total`, or `subscription-usage` row with a missing required member, or
+  a member of the wrong type (including inside `windows`), is a `schema` error.
 
 The branch and developer of each row are taken from its file's path, not from the row.

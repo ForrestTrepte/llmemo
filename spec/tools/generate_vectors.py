@@ -1100,6 +1100,44 @@ KEY_TOTAL_ROW = {
     "limitUsd": 10,
     "source": "record-run",
 }
+USAGE_ROW = {
+    "ledgerFormat": 1,
+    "kind": "subscription-usage",
+    "at": "2026-11-29T18:40:12.345Z",
+    "by": "developer",
+    "provider": "claude-cli",
+    "source": "run my-run start",
+    "status": "allowed",
+    "limitType": "five_hour",
+    "resetsAt": "2026-11-29T22:50:00.000Z",
+    "isUsingOverage": False,
+    "overageStatus": "rejected",
+    "overageDisabledReason": "out_of_credits",
+    "probeCostUsd": 0.0001934,
+    "windows": {
+        "five_hour": {
+            "utilization": 0.22,
+            "resetsAt": "2026-11-29T22:50:00.000Z",
+            "status": "allowed",
+        },
+        "seven_day": {
+            "utilization": 0.15,
+            "resetsAt": "2026-12-03T00:00:00.000Z",
+            "status": "allowed",
+        },
+    },
+}
+REFUSED_USAGE_ROW = {
+    "ledgerFormat": 1,
+    "kind": "subscription-usage",
+    "at": "2026-11-29T23:01:00.000Z",
+    "by": "developer",
+    "provider": "claude-cli",
+    "status": "rejected",
+    "limitType": "five_hour",
+    "resetsAt": "2026-11-30T03:50:00.000Z",
+    "windows": {},
+}
 LEDGER_ROWS = [
     (
         "call",
@@ -1108,6 +1146,16 @@ LEDGER_ROWS = [
     ),
     ("call-full", "Every member of a call row.", FULL_CALL_ROW),
     ("key-total", "A snapshot of an API key's total spending.", KEY_TOTAL_ROW),
+    (
+        "subscription-usage",
+        "A reading of a subscription's usage limits, with two windows.",
+        USAGE_ROW,
+    ),
+    (
+        "subscription-usage-refused",
+        "A probe refused at the usage limit: no windows, but the limit and its reset time.",
+        REFUSED_USAGE_ROW,
+    ),
 ]
 
 
@@ -1116,6 +1164,15 @@ def _line(row: dict[str, Any]) -> str:
 
 
 LEDGER_READS = [
+    (
+        "unknown-window-members",
+        "Members of a window that a reader doesn't know are ignored.",
+        ref.canonical(
+            {**REFUSED_USAGE_ROW, "windows": {"opus_weekly": {"utilization": 0.5, "future": 1}}}
+        )
+        + "\n",
+        [{**REFUSED_USAGE_ROW, "windows": {"opus_weekly": {"utilization": 0.5, "future": 1}}}],
+    ),
     (
         "crlf-and-blank-lines",
         "CRLF line endings (after core.autocrlf) and blank lines are accepted.",
@@ -1187,6 +1244,30 @@ LEDGER_READ_ERRORS = [
         "schema",
     ),
     ("kind-missing", "Every row has a kind.", _without(CALL_ROW, "kind"), "schema"),
+    (
+        "no-windows",
+        "A subscription-usage row needs windows, even if it's empty.",
+        _without(REFUSED_USAGE_ROW, "windows"),
+        "schema",
+    ),
+    (
+        "window-not-object",
+        "Each window is an object.",
+        {**USAGE_ROW, "windows": {"five_hour": 0.22}},
+        "schema",
+    ),
+    (
+        "negative-utilization",
+        "utilization is non-negative.",
+        {**USAGE_ROW, "windows": {"five_hour": {"utilization": -0.1}}},
+        "schema",
+    ),
+    (
+        "window-reset-not-timestamp",
+        "A window's resetsAt is a timestamp, not Unix seconds.",
+        {**USAGE_ROW, "windows": {"five_hour": {"resetsAt": 1795992600}}},
+        "schema",
+    ),
 ]
 
 

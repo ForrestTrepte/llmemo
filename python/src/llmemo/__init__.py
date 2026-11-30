@@ -13,7 +13,7 @@ The format is specified in spec/format.md at the repository root.
 """
 
 from ._cache import Cache, CallInfo, Entry, Problem, Reply, Result, Usage, git_code_version
-from ._claude_cli import ClaudeCli
+from ._claude_cli import ClaudeCli, UsageReading, UsageWindow
 from ._convert import convert_format_1
 from ._errors import (
     BackendError,
@@ -56,6 +56,8 @@ __all__ = [
     "Totals",
     "Usage",
     "UsageLimitReached",
+    "UsageReading",
+    "UsageWindow",
     "Vector",
     "convert_format_1",
     "git_code_version",

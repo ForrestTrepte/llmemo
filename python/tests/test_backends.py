@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import socket
 import sys
 import threading
@@ -19,7 +20,17 @@ from typing import Any, Literal
 
 import pytest
 
-from llmemo import BackendError, Cache, ClaudeCli, MemoryStore, OpenRouter, UsageLimitReached
+from llmemo import (
+    BackendError,
+    Cache,
+    ClaudeCli,
+    Ledger,
+    MemoryStore,
+    OpenRouter,
+    UsageLimitReached,
+    UsageWindow,
+)
+from llmemo._ledger import check_row, parse_ledger
 
 # Claude CLI ---------------------------------------------------------------------------
 
@@ -208,6 +219,138 @@ def test_usage_limit_without_reset_time(tmp_path: Path) -> None:
         cli(request())
     assert e.value.resets_at is None and e.value.limit_type is None
     assert "details" not in e.value.to_json()
+
+
+# Usage probes (#8, spec/backends.md §1.5) -------------------------------------------------
+
+# The lines `claude -p --output-format stream-json --verbose` printed for a real probe
+# (Claude Code 2.1.332), with the session IDs left out.
+PROBE_LINES: list[dict[str, Any]] = [
+    {"type": "system", "subtype": "init"},
+    {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
+    {
+        "type": "rate_limit_event",
+        "rate_limit_info": {
+            "status": "allowed",
+            "resetsAt": 1795992600,
+            "rateLimitType": "five_hour",
+            "overageStatus": "rejected",
+            "overageDisabledReason": "out_of_credits",
+            "isUsingOverage": False,
+            "unifiedWindows": {
+                "five_hour": {"utilization": 0.22, "resetsAt": 1795992600, "status": "allowed"},
+                "seven_day": {"utilization": 0.15, "resetsAt": 1796256000, "status": "allowed"},
+                # A window the code doesn't know is kept too.
+                "seven_day_opus": {"utilization": 0.5, "status": "allowed", "future": [1]},
+            },
+        },
+    },
+    {"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.0001934},
+]
+
+
+def probe_cli(tmp_path: Path, lines: list[Any], exit_code: int = 0) -> ClaudeCli:
+    """A fake CLI that records its arguments and prints `lines` as stream-json."""
+    body = (
+        "json.dump(args, open(os.environ['LLMEMO_TEST_ARGS'], 'w'))\n"
+        f"for line in {lines!r}:\n"
+        "    print(json.dumps(line))\n"
+        f"sys.exit({exit_code})\n"
+    )
+    return ClaudeCli(executable=fake_cli(tmp_path, body))
+
+
+@pytest.fixture
+def args_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "args.json"
+    monkeypatch.setenv("LLMEMO_TEST_ARGS", str(path))
+    return path
+
+
+def test_usage_probe_reads_every_window(tmp_path: Path, args_file: Path) -> None:
+    reading = probe_cli(tmp_path, PROBE_LINES).usage()
+    assert reading is not None
+    assert reading.windows == {
+        "five_hour": UsageWindow(0.22, datetime(2026, 11, 29, 22, 50, tzinfo=UTC), "allowed"),
+        "seven_day": UsageWindow(0.15, datetime(2026, 12, 3, 0, 0, tzinfo=UTC), "allowed"),
+        "seven_day_opus": UsageWindow(0.5, None, "allowed"),
+    }
+    assert (reading.status, reading.limit_type, reading.is_using_overage) == (
+        "allowed",
+        "five_hour",
+        False,
+    )
+    assert reading.overage_status == "rejected"
+    assert reading.overage_disabled_reason == "out_of_credits"
+    assert reading.probe_cost_usd == 0.0001934
+    args = json.loads(args_file.read_text())
+    assert args[args.index("--model") + 1] == "claude-haiku-5-5"
+    assert args[args.index("--output-format") + 1] == "stream-json" and "--verbose" in args
+    for flag in ("--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence"):
+        assert flag in args  # the same isolation as every call (spec/backends.md §1.2)
+    assert args[args.index("--tools") + 1] == "" and args[args.index("--setting-sources") + 1] == ""
+
+
+def test_calls_still_use_json(tmp_path: Path, args_file: Path) -> None:
+    body = (
+        "json.dump(args, open(os.environ['LLMEMO_TEST_ARGS'], 'w'))\n"
+        f"print(json.dumps({SUCCESS!r}))\n"
+    )
+    ClaudeCli(executable=fake_cli(tmp_path, body))(request())
+    args = json.loads(args_file.read_text())
+    assert args[args.index("--output-format") + 1] == "json" and "--verbose" not in args
+
+
+# A missing or malformed event, or a failed CLI, can't be produced on demand.
+@pytest.mark.parametrize(
+    ("lines", "exit_code"),
+    [
+        ([line for line in PROBE_LINES if line["type"] != "rate_limit_event"], 0),
+        ([{"type": "rate_limit_event", "rate_limit_info": "allowed"}, PROBE_LINES[-1]], 0),
+        (
+            [{"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": [1]}}],
+            0,
+        ),
+        ([], 3),
+    ],
+    ids=["no-event", "info-not-object", "windows-not-object", "cli-failed"],
+)
+def test_usage_probe_without_a_reading(
+    tmp_path: Path,
+    args_file: Path,
+    caplog: pytest.LogCaptureFixture,
+    lines: list[Any],
+    exit_code: int,
+) -> None:
+    ledger = Ledger(tmp_path / "spend", branch="main", developer="dev")
+    with caplog.at_level(logging.WARNING, "llmemo"):
+        assert probe_cli(tmp_path, lines, exit_code).record_usage(ledger) is None
+    assert caplog.messages
+    assert not ledger.path.exists()  # nothing written
+
+
+def test_usage_probe_refused_at_the_limit(tmp_path: Path, args_file: Path) -> None:
+    reading = probe_cli(tmp_path, [USAGE_LIMIT], exit_code=1).usage()
+    assert reading is not None and reading.windows == {}
+    assert (reading.status, reading.limit_type) == ("rejected", "five_hour")
+    assert reading.resets_at == datetime(2026, 11, 18, 15, 0, tzinfo=UTC)
+
+
+def test_record_usage_writes_a_row(tmp_path: Path, args_file: Path) -> None:
+    ledger = Ledger(tmp_path / "spend", branch="main", developer="dev", session="s")
+    reading = probe_cli(tmp_path, PROBE_LINES).record_usage(ledger, source="run r start")
+    assert reading is not None
+    [row] = parse_ledger(ledger.path.read_bytes())
+    assert check_row(row)
+    assert row["kind"] == "subscription-usage" and row["provider"] == "claude-cli"
+    assert row["source"] == "run r start" and row["probeCostUsd"] == 0.0001934
+    assert row["windows"]["five_hour"] == {
+        "utilization": 0.22,
+        "resetsAt": "2026-11-29T22:50:00.000Z",
+        "status": "allowed",
+    }
+    assert row["windows"]["seven_day_opus"] == {"utilization": 0.5, "status": "allowed"}
+    assert row["overageDisabledReason"] == "out_of_credits" and row["isUsingOverage"] is False
 
 
 def test_failure_saved(tmp_path: Path) -> None:

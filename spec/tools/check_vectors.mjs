@@ -424,7 +424,15 @@ const ledgerPath = (branch, developer) =>
 
 const isNonNegNumber = (x) => typeof x === "number" && x >= 0;
 const isString = (x) => typeof x === "string";
-const ROW_COMMON = { at: (x) => isString(x) && TIMESTAMP.test(x), by: isString };
+const isTimestamp = (x) => isString(x) && TIMESTAMP.test(x);
+// A subscription-usage row's windows (§10.2). Unknown members of a window are ignored.
+const isWindow = (w) =>
+  isObject(w) &&
+  (!("utilization" in w) || isNonNegNumber(w.utilization)) &&
+  (!("resetsAt" in w) || isTimestamp(w.resetsAt)) &&
+  (!("status" in w) || isString(w.status));
+const isWindows = (x) => isObject(x) && Object.values(x).every(isWindow);
+const ROW_COMMON = { at: isTimestamp, by: isString };
 const ROW_OPTIONAL_COMMON = { session: isString, run: isString };
 const ROW_KINDS = {
   call: [
@@ -434,6 +442,19 @@ const ROW_KINDS = {
   "key-total": [
     { provider: isString, usageUsd: isNonNegNumber },
     { limitUsd: isNonNegNumber, source: isString },
+  ],
+  "subscription-usage": [
+    { provider: isString, windows: isWindows },
+    {
+      status: isString,
+      limitType: isString,
+      resetsAt: isTimestamp,
+      isUsingOverage: (x) => typeof x === "boolean",
+      overageStatus: isString,
+      overageDisabledReason: isString,
+      probeCostUsd: isNonNegNumber,
+      source: isString,
+    },
   ],
 };
 

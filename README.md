@@ -67,6 +67,11 @@ Things to know:
   `ClaudeCli` raises `UsageLimitReached` (a `BackendError`) with `resets_at`, a UTC
   `datetime`, or `None` if the CLI didn't say. It's never saved as a failure. Stop the run,
   and rerun after `resets_at`: everything recorded so far replays from the cache.
+- **Measure a run against the subscription's limits** with
+  `claude.record_usage(ledger, source="run my-run start")` before the run's first call,
+  and again with `"… end"` in a `finally`. Each writes a reading of every limit window to
+  the ledger (M8). A probe costs about $0.0002 API-equivalent and a few seconds, and
+  covers the whole account, so skip it when a run only replays.
 - **Re-record a call** with `refresh=True` on that call. It's replaced once per `Cache`,
   and later calls in the run hit the new entry.
 - **If the cache is damaged**, errors don't name the file, since file names are hashes of
@@ -301,6 +306,11 @@ There is no default mode. The caller must choose one. `[user]`
   total, as the provider reports it, show spending the call rows don't see. llmemo's own
   development spending is kept this way too. Specified in
   [spec/format.md](spec/format.md) §10. `[T] [user]`
+- **M8. Subscription usage readings:** a run on a subscription can record, in the ledger
+  (M7), how much of each usage-limit window the account had used, before and after the
+  run. A small probe call makes the reading, so it can be planned in terms of the limits
+  (e.g. "about 20% of the 5-hour window"). Specified in [spec/format.md](spec/format.md)
+  §10.2 and [spec/backends.md](spec/backends.md) §1.5. `[user]`
 
 ### API
 
@@ -411,7 +421,8 @@ To regenerate and check the test vectors, see [spec/README.md](spec/README.md).
 committed cache `python/tests/cache/`: OpenRouter calls when `OPENROUTER_API_KEY` is set,
 and Claude CLI calls when `claude` is on the PATH outside CI (one small Haiku call on the
 subscription, plus one with an unknown model, which uses nothing). Otherwise it replays
-that cache, which is what CI does. `tests/test_examples.py` runs each script in
+that cache, which is what CI does. The usage probe (M8) can't be replayed, so its live test
+runs only with `LLMEMO_LIVE_PROBE=1`, and adds a ledger row each time. `tests/test_examples.py` runs each script in
 `python/examples/` in replay mode against its committed cache in `examples/cache/`. After
 changing an example, record its new entries with `LLMEMO_MODE=record` and commit them. Every live call in a run shares one $0.10
 `SpendLimit` (`tests/conftest.py`), and each call they pay for adds a row to this repo's
@@ -523,6 +534,8 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-30 | No message, warning, or exception names a cache file or prefix folder (3 hex digits of a hash are enough to rule out most wrong guesses). Bad-file errors say to run `Cache.verify()`, the one place that shows paths | Logs and CI output are often public |
 | 2026-11-30 | Refresh is a per-call `refresh=True`, replacing the `Cache(refresh=predicate)` option. Still once per key per `Cache`, and ignored in replay mode (with one warning) | The caller already knows which calls to refresh. No project used the predicate, and selecting by hash needed the key hash in `CallInfo` |
 | 2026-11-30 | No `previousEntryIds`. Refresh gives a new ID, and the old one finds nothing. The converter, renamed `convert_format_1()`, keeps each entry's key hash as its `entryId` (failure records get random IDs) and returns how many files it converted. It's marked with PEP 702's `@deprecated`, from `warnings` on Python 3.13 and a small shim on 3.12, so type checkers flag calls without a runtime dependency on `typing_extensions`. Replaces the 2026-11-29 decision about `assign_ids()` and `previousEntryIds` | An old ID would find the refreshed reply, which isn't the one it recorded, so not finding anything is more honest. Converted IDs were already public in ledgers, and keeping them means old ledger rows and run files match directly |
+| 2026-11-30 | `ClaudeCli.usage()` reads the subscription's limits from a probe call's `rate_limit_event` (`stream-json`), and `record_usage()` writes it as a `subscription-usage` ledger row (#8, M8). Every window is kept by name; the other members come from a fixed list. Normal calls stay on `--output-format json`. A probe that gets no reading warns and returns `None` | Same pattern as `record_key_total`. The event is undocumented, so a fixed list keeps whatever a future CLI adds out of committed files (E4), and a missing reading never stops a run |
+| 2026-11-30 | The live probe test runs only with `LLMEMO_LIVE_PROBE=1` | A probe can't be recorded and replayed, so it would spend and add a ledger row on every local test run |
 
 ## Open questions
 
@@ -532,16 +545,13 @@ None right now.
 
 0. **Finish 0.3.0 on the `release-0.3.0` branch**, one reviewed commit per issue (see
    CLAUDE.md). #6 (`log_calls="misses"`), #5 (`Cache.entries()`), #7 (random entry
-   IDs, `entryFormat` 2), `Cache.verify()` (T5), and keeping key hashes inside the store
-   are done. Still to do, in this order:
-   1. #8 `ClaudeCli.usage()` / `record_usage()` and the `subscription-usage` ledger row.
-      Keep every member of `rate_limit_info` as reported (the CLI also sends
-      `overageStatus` and `overageDisabledReason`).
-   2. Release 0.3.0 (see Releasing), and tell ConceptExpansion what changes for it: run
+   IDs, `entryFormat` 2), `Cache.verify()` (T5), keeping key hashes inside the store,
+   and #8 (`ClaudeCli.usage()` / `record_usage()`) are done. Still to do:
+   1. Release 0.3.0 (see Releasing), and tell ConceptExpansion what changes for it: run
       `convert_format_1` once on each cache, `Cache.entry_id()` is gone, `refresh` is a per-call
-      flag, `CacheMiss` no longer has `entry_id`, `Cache.entries()`, `find()`, and
-      `verify()` exist, and K1 (`[CE 1]`), M2 (`[CE 16]`), and M3 (`[CE 17]`) are
-      reworded.
+      flag, `CacheMiss` no longer has `entry_id`, `Cache.entries()`, `find()`,
+      `verify()`, and `ClaudeCli.record_usage()` exist, and K1 (`[CE 1]`), M2
+      (`[CE 16]`), and M3 (`[CE 17]`) are reworded.
 1. **Tell ConceptExpansion** what 0.2.0 changes for it. Don't edit that repo unless the
    owner asks:
    - Upgrade by running the install command in [Using llmemo](#using-llmemo) (`@v0.2.0`).

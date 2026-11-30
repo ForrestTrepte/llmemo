@@ -8,19 +8,26 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import math
 import os
 import subprocess
 import tempfile
 import threading
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from ._cache import Reply, Usage
-from ._errors import BackendError, UsageLimitReached
+from ._cache import Reply, Usage, default_recorded_by
+from ._errors import BackendError, UsageLimitReached, _utc_iso
+from ._ledger import Ledger
+
+log = logging.getLogger("llmemo")
 
 BACKEND = "claude-cli"
+PROBE_MODEL = "claude-haiku-5-5"  # the cheapest model, for usage probes (#8)
 
 # The CLI's model aliases. K2 asks for exact model IDs, since an alias moves to new models.
 ALIASES = frozenset({"default", "best", "haiku", "sonnet", "opus", "opusplan"})
@@ -122,10 +129,7 @@ def _usage_limit(
     params = out.get("api_error_params")
     info = params.get("rate_limit_info") if isinstance(params, dict) else None
     info = info if isinstance(info, dict) else {}
-    resets = info.get("resetsAt")  # Unix seconds
-    resets_at = None
-    if isinstance(resets, int | float) and not isinstance(resets, bool) and 0 < resets < 1e11:
-        resets_at = datetime.fromtimestamp(resets, UTC)
+    resets_at = _unix_time(info.get("resetsAt"))  # Unix seconds
     kind = info.get("rateLimitType")
     return UsageLimitReached(
         text,
@@ -134,6 +138,147 @@ def _usage_limit(
         http_status=status,
         exit_code=code,
     )
+
+
+def _unix_time(v: object) -> datetime | None:
+    if isinstance(v, int | float) and not isinstance(v, bool) and 0 < v < 1e11:
+        return datetime.fromtimestamp(v, UTC)
+    return None
+
+
+def _string(v: object) -> str | None:
+    return v if isinstance(v, str) else None
+
+
+def _nonneg(v: object) -> float | None:
+    """A finite, non-negative number, or None."""
+    if isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v) and v >= 0:
+        return float(v)
+    return None
+
+
+@dataclass(frozen=True)
+class UsageWindow:
+    """One limit window of a subscription (e.g. `five_hour`), as the CLI reports it."""
+
+    utilization: float | None = None
+    """The share of the window used: 0.22 is 22%. The CLI reports whole percentage points."""
+    resets_at: datetime | None = None
+    status: str | None = None
+
+
+@dataclass(frozen=True)
+class UsageReading:
+    """How much of the subscription's usage limits the account had used, at `at` (#8).
+
+    `windows` has every window the CLI reported, by its name. When the probe was refused
+    at a usage limit, it's usually empty, and `status`, `limit_type`, and `resets_at` say
+    which limit and when it resets. The reading covers the whole account, including
+    anything else using it at the same time.
+    """
+
+    at: datetime
+    windows: dict[str, UsageWindow] = field(default_factory=dict)
+    status: str | None = None
+    limit_type: str | None = None
+    resets_at: datetime | None = None
+    is_using_overage: bool | None = None
+    overage_status: str | None = None
+    overage_disabled_reason: str | None = None
+    probe_cost_usd: float | None = None
+    """What the probe call cost, API-equivalent on a subscription (M6)."""
+
+    def to_row(self, *, source: str | None = None, by: str | None = None) -> dict[str, Any]:
+        """A `subscription-usage` ledger row (spec/format.md §10.2), without the members
+        Ledger.append adds."""
+        windows: dict[str, Any] = {}
+        for name, w in self.windows.items():
+            members = {
+                "utilization": w.utilization,
+                "resetsAt": _utc_iso(w.resets_at) if w.resets_at else None,
+                "status": w.status,
+            }
+            windows[name] = {k: v for k, v in members.items() if v is not None}
+        row: dict[str, Any] = {
+            "kind": "subscription-usage",
+            "at": _utc_iso(self.at),
+            "by": by or default_recorded_by(),
+            "provider": BACKEND,
+            "windows": windows,
+        }
+        optional = {
+            "status": self.status,
+            "limitType": self.limit_type,
+            "resetsAt": _utc_iso(self.resets_at) if self.resets_at else None,
+            "isUsingOverage": self.is_using_overage,
+            "overageStatus": self.overage_status,
+            "overageDisabledReason": self.overage_disabled_reason,
+            "probeCostUsd": self.probe_cost_usd,
+            "source": source,
+        }
+        row.update({k: v for k, v in optional.items() if v is not None})
+        return row
+
+
+def _reading(info: object, cost: object, at: datetime) -> UsageReading | None:
+    """spec/backends.md §1.5: a reading from `rate_limit_info`, or None if it's malformed."""
+    if not isinstance(info, dict):
+        return None
+    raw_windows = info.get("unifiedWindows", {})
+    if not isinstance(raw_windows, dict):
+        return None
+    windows = {}
+    for name, w in raw_windows.items():
+        if not isinstance(w, dict):
+            return None
+        windows[name] = UsageWindow(
+            _nonneg(w.get("utilization")), _unix_time(w.get("resetsAt")), _string(w.get("status"))
+        )
+    overage = info.get("isUsingOverage")
+    return UsageReading(
+        at,
+        windows,
+        status=_string(info.get("status")),
+        limit_type=_string(info.get("rateLimitType")),
+        resets_at=_unix_time(info.get("resetsAt")),
+        is_using_overage=overage if isinstance(overage, bool) else None,
+        overage_status=_string(info.get("overageStatus")),
+        overage_disabled_reason=_string(info.get("overageDisabledReason")),
+        probe_cost_usd=_nonneg(cost),
+    )
+
+
+def _parse_usage(stdout: bytes, code: int, at: datetime) -> UsageReading | None:
+    event: object = None
+    result: dict[str, Any] = {}
+    for line in stdout.splitlines():
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "rate_limit_event":
+            event = obj
+        elif isinstance(obj, dict) and obj.get("type") == "result":
+            result = obj
+    cost = result.get("total_cost_usd")
+    if isinstance(event, dict):
+        reading = _reading(event.get("rate_limit_info"), cost, at)
+        if reading is None:
+            log.warning("llmemo: claude -p's rate_limit_event wasn't in the expected form")
+        return reading
+    if result.get("is_error") is True and result.get("api_error") == "usage_limit_reached":
+        params = result.get("api_error_params")
+        reading = _reading(
+            params.get("rate_limit_info") if isinstance(params, dict) else None, cost, at
+        )
+        if reading is not None:
+            return reading
+    log.warning(
+        "llmemo: the usage probe got no reading from claude -p (exit code %d); is the CLI"
+        " logged in to a subscription?",
+        code,
+    )
+    return None
 
 
 def _short(text: str) -> str:
@@ -247,6 +392,48 @@ class ClaudeCli:
         assert proc.returncode is not None
         return self._parse(request, proc.returncode, stdout, stderr)
 
+    # Usage probes (#8, spec/backends.md §1.5) ----------------------------------------------
+
+    def usage(self, *, model: str = PROBE_MODEL) -> UsageReading | None:
+        """Make one small call, outside any cache, and return how much of the
+        subscription's usage limits the account has used. None, with a warning, if the
+        CLI gave no reading. It never raises, except when `claude` can't be run at all.
+
+        It costs about $0.0002 API-equivalent and a sliver of the limits, and takes a few
+        seconds. Probe only when recording: a replay makes no calls.
+        """
+        request = ClaudeCli.request(model, "Reply with: ok", system="Reply with one word.")
+        args, stdin = self._prepare(request, output_format="stream-json")
+        at = datetime.now(UTC)
+        with tempfile.TemporaryDirectory(prefix="llmemo-claude-") as cwd:
+            self._write_system(cwd, request)
+            try:
+                done = subprocess.run(
+                    args,
+                    input=stdin,
+                    capture_output=True,
+                    cwd=cwd,
+                    env=self._env(),
+                    timeout=self.timeout_s,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                log.warning("llmemo: the usage probe took over %s s", self.timeout_s)
+                return None
+        return _parse_usage(done.stdout, done.returncode, at)
+
+    def record_usage(
+        self, ledger: Ledger, *, source: str | None = None, model: str = PROBE_MODEL
+    ) -> UsageReading | None:
+        """Take a reading with `usage()` and append it to the ledger as a
+        `subscription-usage` row (spec/format.md §10.2). Writes nothing if there's no
+        reading. Call it before a run's first call and again in a `finally`, with a
+        `source` such as `"run my-run start"`, and compare each window's utilization."""
+        reading = self.usage(model=model)
+        if reading is not None:
+            ledger.append(reading.to_row(source=source))
+        return reading
+
     def version(self) -> str | None:
         """`claude --version`, run once per ClaudeCli. None if it fails."""
         with self._version_lock:
@@ -267,7 +454,7 @@ class ClaudeCli:
 
     # Steps ------------------------------------------------------------------------------
 
-    def _prepare(self, request: Any) -> tuple[list[str], bytes]:
+    def _prepare(self, request: Any, output_format: str = "json") -> tuple[list[str], bytes]:
         _check(request)
         args = [
             self.executable,
@@ -284,8 +471,10 @@ class ClaudeCli:
             "--system-prompt-file",
             "system.txt",
             "--output-format",
-            "json",
+            output_format,
         ]
+        if output_format == "stream-json":
+            args.append("--verbose")  # the CLI requires it with -p and stream-json
         if "jsonSchema" in request:
             args += ["--json-schema", json.dumps(request["jsonSchema"], ensure_ascii=False)]
         if "effort" in request:
