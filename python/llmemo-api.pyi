@@ -251,9 +251,10 @@ class Stats:
     def from_json(cls, data: list[dict[str, Any]]) -> Stats: ...
 
 class Store(Protocol):
-    """The storage interface the Cache uses (spec §7). Implementations must be safe to call
-    from several threads, and must never put a key hash, or a name or path made from one,
-    in a message, warning, or exception (K11).
+    """The storage interface the Cache uses (spec §7). Only llmemo implements it: use
+    FileStore or MemoryStore. It takes types llmemo doesn't export, and may change in any
+    release. Implementations must be safe to call from several threads, and must never put a
+    key hash, or a name or path made from one, in a message, warning, or exception (K11).
     """
     def open(self, create: bool) -> None:
         """Check that this is a cache (`not-a-cache`, `unsupported-format`), or create one."""
