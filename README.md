@@ -560,28 +560,14 @@ None right now.
 
 ## Next steps
 
-0. **Merge `release-0.3.0` into `main`** through a pull request, then tag the merge commit
-   `v0.3.0` and push the tag (see Releasing). The install commands already say `@v0.3.0`.
-1. **Tell ConceptExpansion** what 0.2.0 and 0.3.0 change for it. Don't edit that repo
-   unless the owner asks:
-   - Upgrade by running the install command in [Using llmemo](#using-llmemo) (`@v0.3.0`).
-   - Run `convert_format_1` once on each cache. It's deprecated and goes away in 0.4.0.
-   - Catch `UsageLimitReached` to stop at a usage limit and resume after `resets_at`.
-   - Its ledger now goes in one file named after git's `user.name`. It should concatenate
-     its `ForrestTrepte.jsonl` and `Forrest-Trepte.jsonl` on each branch. Rows don't hold
-     the developer, so that's safe.
-   - Replaying before the first recording raises `CacheMiss`, not `FormatError`, and
-     `CacheMiss` no longer has `entry_id`.
-   - `Cache.entry_id()` is gone, and `refresh` is a per-call flag (`refresh=True`).
-   - New: `Cache.entries()`, `find()`, `verify()`, `reset_stats()`, `log_calls="misses"`,
-     and `ClaudeCli.record_usage()` (pass `spend_limit=cache.spend_limit`). `Mode`,
-     `Failures`, and `LogCalls` are exported.
-   - `Cache.stats` is a snapshot. `Cache` options such as `store`, `tags`, and `ledger`
-     are no longer attributes, and `Cache.mode` and `spend_limit` are read-only.
-   - `OpenRouter(float32=True)` is now `embeddings_dtype="f32"`.
-   - K1 (`[CE 1]`), M2 (`[CE 16]`), and M3 (`[CE 17]`) are reworded.
-2. **Maintenance tools:** a spending report from the ledgers (`summarize_spending`
-   exists; compare it with the latest `key-total` row, which `OpenRouter.record_key_total`
-   writes, to show unseen spending), prune (T3, from IDs collected by `on_entry_used`),
-   a cost and latency report (T4, from `Stats`), and verify's scan for known secret
-   values (T5).
+ConceptExpansion runs on 0.3.0. What's left is the maintenance tools, roughly in this
+order:
+
+1. **Spending report** from the ledgers. `summarize_spending` exists. Compare it with the
+   latest `key-total` row, which `OpenRouter.record_key_total` writes, to show spending
+   the call rows don't see.
+2. **Prune** (T3): remove entries and stored text that aren't in a set of entry IDs
+   collected by `on_entry_used` during a full, passing run.
+3. **Cost and latency report** (T4), from `Stats`.
+4. **Secret scan** in `Cache.verify()` (T5): report any known secret value found in the
+   cache.
