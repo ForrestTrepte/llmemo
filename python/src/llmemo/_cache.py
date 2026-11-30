@@ -337,7 +337,6 @@ class Cache:
 
     @property
     def spend_limit(self) -> SpendLimit | None:
-        """The spending limit (M6), or None."""
         return self._spend_limit
 
     @property

@@ -206,12 +206,12 @@ def _class(name: str, cls: type) -> list[str]:
     for attr, member in vars(cls).items():
         if attr.startswith("_") and attr not in PUBLIC_DUNDERS:
             continue
-        if isinstance(member, property):
-            body.append("    @property")
-            body.append(f"    def {attr}(self){_annotation(member.fget)}: ...")
-        elif isinstance(member, functools.cached_property):
-            body.append("    @cached_property")
-            body.append(f"    def {attr}(self){_annotation(member.func)}: ...")
+        if isinstance(member, (property, functools.cached_property)):
+            getter = member.fget if isinstance(member, property) else member.func
+            body.append(f"    @{type(member).__name__}")
+            doc = _docstring(getter, "        ")
+            body.append(f"    def {attr}(self){_annotation(getter)}:{'' if doc else ' ...'}")
+            body.extend(doc)
         elif isinstance(member, staticmethod):
             body.extend(_function(attr, member.__func__, "    ", "staticmethod"))
         elif isinstance(member, classmethod):

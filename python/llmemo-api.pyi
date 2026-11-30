@@ -20,11 +20,17 @@ class Cache:
     """A record-and-replay cache for LLM calls."""
     def __init__(self, store: str | os.PathLike[str] | Store, *, mode: Mode, failures: Failures = 'discard', spend_limit: float | SpendLimit | None = None, tags: Mapping[str, str] | None = None, recorded_by: str | None = None, code_version: str | None = None, before_record: Callable[[CallInfo], None] | None = None, after_record: Callable[[Result], None] | None = None, on_entry_used: Callable[[Result], None] | None = None, ledger: Ledger | None = None, log_calls: bool | LogCalls | Callable[[str], None] = False, max_entry_bytes: int = 1048576, max_blob_bytes: int = 16777216) -> None: ...
     @property
-    def mode(self) -> Mode: ...
+    def mode(self) -> Mode:
+        """The mode this cache runs in: `LLMEMO_MODE` if it's set (M5), else the `mode`
+        argument.
+        """
     @property
     def spend_limit(self) -> SpendLimit | None: ...
     @property
-    def stats(self) -> Stats: ...
+    def stats(self) -> Stats:
+        """A snapshot of the running totals (A4). Later calls don't change it. To start
+        counting again, call `reset_stats()`.
+        """
     def reset_stats(self) -> None:
         """Set the running totals back to zero."""
     def call(self, request: object, fn: Callable[[Any], object], *, label: str | None = None, variant: str | None = None, attempt: int = 0, tags: Mapping[str, str] | None = None, extra: Mapping[str, Any] | None = None, refresh: bool = False) -> Result:
@@ -113,7 +119,8 @@ class Entry:
     """For a failure record (spec §5.3), its failure ID. None for an entry."""
     def __init__(self, ref: EntryRef, stored: Stored, load: Callable[[str], bytes]) -> None: ...
     @cached_property
-    def key(self) -> dict[str, Any]: ...
+    def key(self) -> dict[str, Any]:
+        """The key envelope: `request`, `attempt`, and `label` and `variant` if given."""
     @property
     def request(self) -> Any: ...
     @property
@@ -123,9 +130,11 @@ class Entry:
     @property
     def attempt(self) -> int: ...
     @cached_property
-    def reply(self) -> Any: ...
+    def reply(self) -> Any:
+        """The logical reply, as a hit returns it. None for an error entry."""
     @cached_property
-    def error(self) -> dict[str, Any] | None: ...
+    def error(self) -> dict[str, Any] | None:
+        """The stored error object (spec §5.3) of an error entry or failure record."""
 
 Failures = Literal['discard', 'save', 'replay']
 
@@ -168,7 +177,8 @@ class Ledger:
     @property
     def run(self) -> str: ...
     @property
-    def path(self) -> Path: ...
+    def path(self) -> Path:
+        """The file rows are appended to: `<root>/<branch>/<developer>.jsonl`."""
     def append(self, row: dict[str, Any]) -> None:
         """Add `ledgerFormat`, `session`, and `run`, check the row, and append it (§10.3)."""
     def record_call(self, *, entry_id: str, attempt: int, cost_usd: float, at: str, by: str, label: str | None = None, variant: str | None = None, model: str | None = None, billing: str | None = None, code_version: str | None = None, duplicate: bool = False) -> None:
@@ -349,7 +359,8 @@ class Totals:
     @property
     def calls(self) -> int: ...
     @property
-    def cost_without_cache_usd(self) -> float: ...
+    def cost_without_cache_usd(self) -> float:
+        """What the run would have cost if nothing had been cached (Goal 6)."""
     def add(self, meta: dict[str, Any], cached: bool) -> None: ...
     def __add__(self, other: Totals) -> Totals: ...
     def to_json(self) -> dict[str, Any]: ...

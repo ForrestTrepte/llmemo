@@ -215,7 +215,6 @@ class FileStore:
 
     @property
     def root(self) -> Path:
-        """The cache folder."""
         return self._root
 
     def __repr__(self) -> str:

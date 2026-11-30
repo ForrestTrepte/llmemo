@@ -161,12 +161,10 @@ class SpendLimit:
 
     @property
     def usd(self) -> float:
-        """The limit, in US dollars."""
         return self._usd
 
     @property
     def spent_usd(self) -> float:
-        """What calls charged to this limit have reported spending so far."""
         return self._spent_usd
 
     def check(self) -> None:

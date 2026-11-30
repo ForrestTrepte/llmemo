@@ -200,27 +200,22 @@ class Ledger:
 
     @property
     def root(self) -> Path:
-        """The folder that holds every branch's ledgers."""
         return self._root
 
     @property
     def branch(self) -> str:
-        """The branch this ledger records, which names its folder."""
         return self._branch
 
     @property
     def developer(self) -> str:
-        """The developer this ledger records, which names its file."""
         return self._developer
 
     @property
     def session(self) -> str | None:
-        """Copied into each row as `session`, if set."""
         return self._session
 
     @property
     def run(self) -> str:
-        """Copied into each row as `run`."""
         return self._run
 
     @property
