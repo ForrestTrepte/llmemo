@@ -83,9 +83,80 @@
         "source": "record-run"
       },
       "line": "{\"at\":\"2026-11-21T09:29:59.000Z\",\"by\":\"developer\",\"kind\":\"key-total\",\"ledgerFormat\":1,\"limitUsd\":10,\"provider\":\"openrouter\",\"source\":\"record-run\",\"usageUsd\":0.028655401}\n"
+    },
+    {
+      "name": "subscription-usage",
+      "description": "A reading of a subscription's usage limits, with two windows.",
+      "row": {
+        "ledgerFormat": 1,
+        "kind": "subscription-usage",
+        "at": "2026-11-29T18:40:12.345Z",
+        "by": "developer",
+        "provider": "claude-cli",
+        "source": "run my-run start",
+        "status": "allowed",
+        "limitType": "five_hour",
+        "resetsAt": "2026-11-29T22:50:00.000Z",
+        "isUsingOverage": false,
+        "overageStatus": "rejected",
+        "overageDisabledReason": "out_of_credits",
+        "probeCostUsd": 0.0001934,
+        "windows": {
+          "five_hour": {
+            "utilization": 0.22,
+            "resetsAt": "2026-11-29T22:50:00.000Z",
+            "status": "allowed"
+          },
+          "seven_day": {
+            "utilization": 0.15,
+            "resetsAt": "2026-12-03T00:00:00.000Z",
+            "status": "allowed"
+          }
+        }
+      },
+      "line": "{\"at\":\"2026-11-29T18:40:12.345Z\",\"by\":\"developer\",\"isUsingOverage\":false,\"kind\":\"subscription-usage\",\"ledgerFormat\":1,\"limitType\":\"five_hour\",\"overageDisabledReason\":\"out_of_credits\",\"overageStatus\":\"rejected\",\"probeCostUsd\":0.0001934,\"provider\":\"claude-cli\",\"resetsAt\":\"2026-11-29T22:50:00.000Z\",\"source\":\"run my-run start\",\"status\":\"allowed\",\"windows\":{\"five_hour\":{\"resetsAt\":\"2026-11-29T22:50:00.000Z\",\"status\":\"allowed\",\"utilization\":0.22},\"seven_day\":{\"resetsAt\":\"2026-12-03T00:00:00.000Z\",\"status\":\"allowed\",\"utilization\":0.15}}}\n"
+    },
+    {
+      "name": "subscription-usage-refused",
+      "description": "A probe refused at the usage limit: no windows, but the limit and its reset time.",
+      "row": {
+        "ledgerFormat": 1,
+        "kind": "subscription-usage",
+        "at": "2026-11-29T23:01:00.000Z",
+        "by": "developer",
+        "provider": "claude-cli",
+        "status": "rejected",
+        "limitType": "five_hour",
+        "resetsAt": "2026-11-30T03:50:00.000Z",
+        "windows": {}
+      },
+      "line": "{\"at\":\"2026-11-29T23:01:00.000Z\",\"by\":\"developer\",\"kind\":\"subscription-usage\",\"ledgerFormat\":1,\"limitType\":\"five_hour\",\"provider\":\"claude-cli\",\"resetsAt\":\"2026-11-30T03:50:00.000Z\",\"status\":\"rejected\",\"windows\":{}}\n"
     }
   ],
   "read": [
+    {
+      "name": "unknown-window-members",
+      "description": "Members of a window that a reader doesn't know are ignored.",
+      "text": "{\"at\":\"2026-11-29T23:01:00.000Z\",\"by\":\"developer\",\"kind\":\"subscription-usage\",\"ledgerFormat\":1,\"limitType\":\"five_hour\",\"provider\":\"claude-cli\",\"resetsAt\":\"2026-11-30T03:50:00.000Z\",\"status\":\"rejected\",\"windows\":{\"opus_weekly\":{\"future\":1,\"utilization\":0.5}}}\n",
+      "expectedRows": [
+        {
+          "ledgerFormat": 1,
+          "kind": "subscription-usage",
+          "at": "2026-11-29T23:01:00.000Z",
+          "by": "developer",
+          "provider": "claude-cli",
+          "status": "rejected",
+          "limitType": "five_hour",
+          "resetsAt": "2026-11-30T03:50:00.000Z",
+          "windows": {
+            "opus_weekly": {
+              "utilization": 0.5,
+              "future": 1
+            }
+          }
+        }
+      ]
+    },
     {
       "name": "crlf-and-blank-lines",
       "description": "CRLF line endings (after core.autocrlf) and blank lines are accepted.",
@@ -207,6 +278,30 @@
       "name": "kind-missing",
       "description": "Every row has a kind.",
       "text": "{\"at\":\"2026-11-21T09:30:00.250Z\",\"attempt\":0,\"by\":\"claude\",\"costUsd\":0.00000226,\"entryId\":\"501ab2e058a83f4cee1cabdf663d6845b25585e2c8fe6f8bb5e4826cec6c4e06\",\"ledgerFormat\":1}\n",
+      "expectedErrorCode": "schema"
+    },
+    {
+      "name": "no-windows",
+      "description": "A subscription-usage row needs windows, even if it's empty.",
+      "text": "{\"at\":\"2026-11-29T23:01:00.000Z\",\"by\":\"developer\",\"kind\":\"subscription-usage\",\"ledgerFormat\":1,\"limitType\":\"five_hour\",\"provider\":\"claude-cli\",\"resetsAt\":\"2026-11-30T03:50:00.000Z\",\"status\":\"rejected\"}\n",
+      "expectedErrorCode": "schema"
+    },
+    {
+      "name": "window-not-object",
+      "description": "Each window is an object.",
+      "text": "{\"at\":\"2026-11-29T18:40:12.345Z\",\"by\":\"developer\",\"isUsingOverage\":false,\"kind\":\"subscription-usage\",\"ledgerFormat\":1,\"limitType\":\"five_hour\",\"overageDisabledReason\":\"out_of_credits\",\"overageStatus\":\"rejected\",\"probeCostUsd\":0.0001934,\"provider\":\"claude-cli\",\"resetsAt\":\"2026-11-29T22:50:00.000Z\",\"source\":\"run my-run start\",\"status\":\"allowed\",\"windows\":{\"five_hour\":0.22}}\n",
+      "expectedErrorCode": "schema"
+    },
+    {
+      "name": "negative-utilization",
+      "description": "utilization is non-negative.",
+      "text": "{\"at\":\"2026-11-29T18:40:12.345Z\",\"by\":\"developer\",\"isUsingOverage\":false,\"kind\":\"subscription-usage\",\"ledgerFormat\":1,\"limitType\":\"five_hour\",\"overageDisabledReason\":\"out_of_credits\",\"overageStatus\":\"rejected\",\"probeCostUsd\":0.0001934,\"provider\":\"claude-cli\",\"resetsAt\":\"2026-11-29T22:50:00.000Z\",\"source\":\"run my-run start\",\"status\":\"allowed\",\"windows\":{\"five_hour\":{\"utilization\":-0.1}}}\n",
+      "expectedErrorCode": "schema"
+    },
+    {
+      "name": "window-reset-not-timestamp",
+      "description": "A window's resetsAt is a timestamp, not Unix seconds.",
+      "text": "{\"at\":\"2026-11-29T18:40:12.345Z\",\"by\":\"developer\",\"isUsingOverage\":false,\"kind\":\"subscription-usage\",\"ledgerFormat\":1,\"limitType\":\"five_hour\",\"overageDisabledReason\":\"out_of_credits\",\"overageStatus\":\"rejected\",\"probeCostUsd\":0.0001934,\"provider\":\"claude-cli\",\"resetsAt\":\"2026-11-29T22:50:00.000Z\",\"source\":\"run my-run start\",\"status\":\"allowed\",\"windows\":{\"five_hour\":{\"resetsAt\":1795992600}}}\n",
       "expectedErrorCode": "schema"
     }
   ]

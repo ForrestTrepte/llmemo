@@ -6,7 +6,7 @@ import hashlib
 import math
 import re
 import struct
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from typing import Any, Literal
 
 from ._errors import FormatError
@@ -118,6 +118,21 @@ def check_refs(v: object, where: Where) -> None:
             check_refs(item, where)
 
 
+def refs(v: object, where: Where) -> Iterator[str]:
+    """The names (`<sha256>.<ext>`) of the text and vector files a stored value refers to.
+    The syntax must already be checked."""
+    if isinstance(v, list):
+        for item in v:
+            yield from refs(item, where)
+    elif isinstance(v, dict):
+        ref = _ref(v, where)
+        if ref is not None:
+            yield f"{ref[0]}.{ref[1]}"
+        else:
+            for item in v.values():
+                yield from refs(item, where)
+
+
 def _ref(v: dict[str, Any], where: Where) -> tuple[str, str] | None:
     """(hash, extension) if v is a reference, None if it's an ordinary object."""
     for name in v:
@@ -132,7 +147,7 @@ def _ref(v: dict[str, Any], where: Where) -> tuple[str, str] | None:
         raise FormatError("schema", f"{where}: vector reference outside the reply")
     h = v[name]
     if not isinstance(h, str) or not HEX64.fullmatch(h):
-        raise FormatError("schema", f"{where}: reference {h!r} isn't 64 lowercase hex digits")
+        raise FormatError("schema", f"{where}: a reference isn't 64 lowercase hex digits")
     return h, ext
 
 

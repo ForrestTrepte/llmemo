@@ -8,6 +8,7 @@
       "prompt": "Say hi."
     }
   },
-  "id": "501ab2e058a83f4cee1cabdf663d6845b25585e2c8fe6f8bb5e4826cec6c4e06",
-  "expectedReply": "Hi!"
+  "keyHash": "501ab2e058a83f4cee1cabdf663d6845b25585e2c8fe6f8bb5e4826cec6c4e06",
+  "expectedReply": "Hi!",
+  "expectedEntryId": "bc97fbea5a8d4e837fc0f45ec76f0177b3980ccdb85f2ca6e19b467b5b83d12b"
 }

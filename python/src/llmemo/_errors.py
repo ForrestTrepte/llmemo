@@ -41,11 +41,11 @@ class FormatError(LlmemoError, ValueError):
 
 
 class CacheMiss(LlmemoError):
-    """A lookup missed in replay mode (M2)."""
+    """A lookup missed in replay mode (M2). The message names the call by label, variant,
+    and attempt, never by key hash, since CI logs may be public (K11)."""
 
     def __init__(
         self,
-        entry_id: str,
         label: str | None,
         variant: str | None,
         attempt: int,
@@ -55,7 +55,7 @@ class CacheMiss(LlmemoError):
         parts = [f"label={label!r}"] if label is not None else []
         if variant is not None:
             parts.append(f"variant={variant!r}")
-        parts += [f"attempt={attempt}", f"entry {entry_id}"]
+        parts.append(f"attempt={attempt}")
         folder = (
             f" The cache folder {missing_folder} doesn't exist yet. If that path is wrong, fix"
             " it. Otherwise nothing has been recorded there."
@@ -71,7 +71,6 @@ class CacheMiss(LlmemoError):
             " money), then commit the new files in the cache folder."
         )
         self.missing_folder = missing_folder
-        self.entry_id = entry_id
         self.label = label
         self.variant = variant
         self.attempt = attempt

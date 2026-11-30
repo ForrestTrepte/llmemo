@@ -70,8 +70,9 @@ class OpenRouter:
 
     The body is sent as given and the reply body is stored unchanged (E1). In embedding
     replies, each `embedding` array is stored as a binary vector file (S12): float64 by
-    default, or float32 with `float32=True`. The key never reaches a file: it is sent only
-    in a header, and error messages are taken from the reply body with the key removed (E4).
+    default, or float32 with `embeddings_dtype="f32"`. The key never reaches a file: it is
+    sent only in a header, and error messages are taken from the reply body with the key
+    removed (E4).
     """
 
     def __init__(
@@ -80,15 +81,22 @@ class OpenRouter:
         api_key_env: str = "OPENROUTER_API_KEY",
         base_url: str = DEFAULT_BASE_URL,
         timeout_s: float = 120,
-        float32: bool = False,
+        embeddings_dtype: Literal["f64", "f32"] = "f64",
     ) -> None:
-        self.api_key_env = api_key_env
-        self.base_url = base_url.rstrip("/")
-        self.timeout_s = timeout_s
-        self.dtype: Literal["f64", "f32"] = "f32" if float32 else "f64"
+        if embeddings_dtype not in ("f64", "f32"):
+            raise ValueError(f"embeddings_dtype must be 'f64' or 'f32', not {embeddings_dtype!r}")
+        self._api_key_env = api_key_env
+        self._base_url: str = base_url.rstrip("/")
+        self._timeout_s = timeout_s
+        self._embeddings_dtype: Literal["f64", "f32"] = embeddings_dtype
+
+    @property
+    def embeddings_dtype(self) -> Literal["f64", "f32"]:
+        """How embedding vectors are stored (S12): `f64` (exact) or `f32` (half the size)."""
+        return self._embeddings_dtype
 
     def __repr__(self) -> str:
-        return f"OpenRouter(base_url={self.base_url!r})"
+        return f"OpenRouter(base_url={self._base_url!r})"
 
     @staticmethod
     def chat_request(body: Mapping[str, Any]) -> dict[str, Any]:
@@ -135,21 +143,21 @@ class OpenRouter:
     # Steps ------------------------------------------------------------------------------
 
     def _key(self) -> str:
-        key = os.environ.get(self.api_key_env)
+        key = os.environ.get(self._api_key_env)
         if not key:
-            raise RuntimeError(f"OpenRouter needs an API key in the {self.api_key_env} variable")
+            raise RuntimeError(f"OpenRouter needs an API key in the {self._api_key_env} variable")
         return key
 
     def _send(self, method: str, path: str, body: object) -> dict[str, Any]:
         key = self._key()
         req = urllib.request.Request(
-            f"{self.base_url}/{path}",
+            f"{self._base_url}/{path}",
             method=method,
             data=None if body is None else json.dumps(body, ensure_ascii=False).encode(),
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+            with urllib.request.urlopen(req, timeout=self._timeout_s) as resp:
                 data = resp.read()
         except urllib.error.HTTPError as e:
             status = e.code
@@ -160,10 +168,10 @@ class OpenRouter:
             message = f"HTTP {status} from OpenRouter" + (f": {detail}" if detail else "")
             raise BackendError("http", message, http_status=status) from None
         except TimeoutError:
-            raise BackendError("timeout", f"OpenRouter took over {self.timeout_s} s") from None
+            raise BackendError("timeout", f"OpenRouter took over {self._timeout_s} s") from None
         except urllib.error.URLError as e:
             if isinstance(e.reason, TimeoutError):
-                raise BackendError("timeout", f"OpenRouter took over {self.timeout_s} s") from None
+                raise BackendError("timeout", f"OpenRouter took over {self._timeout_s} s") from None
             raise BackendError(
                 "network", f"can't reach OpenRouter: {type(e.reason).__name__}"
             ) from None
@@ -217,5 +225,5 @@ class OpenRouter:
             for item in data:
                 # A base64 embedding (encoding_format "base64") is a string, kept as is.
                 if isinstance(item, dict) and isinstance(item.get("embedding"), list):
-                    item["embedding"] = Vector(item["embedding"], self.dtype)
+                    item["embedding"] = Vector(item["embedding"], self._embeddings_dtype)
         return self._chat_reply(body)

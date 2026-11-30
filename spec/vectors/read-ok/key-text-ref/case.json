@@ -7,6 +7,7 @@
       "system": "You are the clue-giver in a game of Concept.\nPlace icons on the board to suggest the prompt.\nNever write words or letters.\n"
     }
   },
-  "id": "216805ababe38ff30a0cf832fc010b21558ec6ccf8af2ec910dd885a8d26b409",
-  "expectedReply": "Hi!"
+  "keyHash": "216805ababe38ff30a0cf832fc010b21558ec6ccf8af2ec910dd885a8d26b409",
+  "expectedReply": "Hi!",
+  "expectedEntryId": "c6243f2955ff1bc19ff58d88ea7fba9aa8ff481fa1df3166c9581ba05adf279d"
 }

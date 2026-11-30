@@ -47,6 +47,11 @@ def env_from(inp: dict[str, Any]) -> dict[str, Any]:
     return ref.make_key(inp["request"], inp["attempt"], inp.get("label"), inp.get("variant"))
 
 
+def fixed_entry_id(name: str) -> str:
+    """A reproducible stand-in for the random entry ID a writer picks (§5.5)."""
+    return ref.sha256_hex(f"llmemo test entry {name}".encode())
+
+
 def mark_vectors(v: object) -> object:
     """Turn the case-file notation {"$test.vector": {...}} into ref.Vector."""
     if isinstance(v, dict):
@@ -573,28 +578,34 @@ def tree_files(root: Path) -> dict[str, bytes]:
     }
 
 
+def write_case(root: Path, case: dict[str, Any]) -> None:
+    ref.write_entry(
+        root,
+        env_from(case["key"]),
+        case["meta"],
+        fixed_entry_id(case["name"]),
+        reply=mark_vectors(case.get("reply")),
+        error=case.get("error"),
+        failure_id=case.get("failureId"),
+    )
+
+
 def gen_entries() -> None:
     for case in ENTRY_CASES:
         out = VECTORS / "entries" / case["name"]
         cache = out / "cache"
         ref.init_cache(cache)
         env = env_from(case["key"])
-        reply = mark_vectors(case.get("reply"))
-        ref.write_entry(
-            cache,
-            env,
-            case["meta"],
-            reply=reply,
-            error=case.get("error"),
-            failure_id=case.get("failureId"),
-        )
+        write_case(cache, case)
 
         result = ref.read_entry(cache, env)
         record = dict(case)
-        record["id"] = ref.entry_id(env)
+        record["entryId"] = fixed_entry_id(case["name"])
+        record["keyHash"] = ref.key_hash(env)
         if "failureId" in case:
             assert result is None  # a failure record isn't a hit
-            path = cache / record["id"][:3] / f"{record['id']}.{case['failureId']}.failure.json"
+            h = record["keyHash"]
+            path = cache / h[:3] / f"{h}.{case['failureId']}.failure.json"
             result = ref.read_entry_file(cache, path, env, ref.Limits())
             record["expectedError"] = result.error
         else:
@@ -604,6 +615,7 @@ def gen_entries() -> None:
             else:
                 record["expectedReply"] = result.reply
         assert result.meta == case["meta"]
+        assert result.entry_id == record["entryId"]
         write_text(out / "case.json", dump(record))
 
 
@@ -633,7 +645,8 @@ class ReadCase:
         # every byte (the CRLF case depends on it).
         (self.cache / "llmemo.json").write_bytes(ref.json_file_bytes({"layoutFormat": 1}))
         self.env = env_from(key)
-        self.id = ref.entry_id(self.env)
+        self.id = ref.key_hash(self.env)
+        self.entry_id = fixed_entry_id(name)
         self.limits: dict[str, int] = {}
 
     @property
@@ -658,7 +671,7 @@ class ReadCase:
 
     def good_entry(self, reply: object = "Hi!", meta: dict[str, Any] = MIN_META) -> dict[str, Any]:
         """A valid stored entry for this case's key, with its files written."""
-        entry, blobs = ref.build_entry(self.env, meta, reply=reply)
+        entry, blobs = ref.build_entry(self.env, meta, self.entry_id, reply=reply)
         for name, data in blobs.items():
             self.put(name, data)
         return entry
@@ -672,7 +685,7 @@ class ReadCase:
             "name": self.name,
             "description": self.description,
             "key": self.key,
-            "id": self.id,
+            "keyHash": self.id,
         }
         if self.limits:
             record["limits"] = self.limits
@@ -687,7 +700,9 @@ class ReadCase:
             assert "error" not in expect, f"{self.name}: expected {expect['error']}"
             assert result is not None, f"{self.name}: miss"
             assert ref.canonical(result.reply) == ref.canonical(expect["reply"]), self.name
+            assert result.entry_id == self.entry_id, self.name
             record["expectedReply"] = expect["reply"]
+            record["expectedEntryId"] = self.entry_id
         write_text(self.dir / "case.json", dump(record))
 
 
@@ -853,9 +868,31 @@ def gen_read_errors() -> None:
         edit(entry)
         c.put_entry(stored_json(entry, content) if content in entry else entry)
 
-    c = case("entry-format-2", "An entryFormat this reader doesn't know.", "unsupported-format")
-    edited(c, lambda e: e.update(entryFormat=2))
+    c = case("entry-format-3", "An entryFormat this reader doesn't know.", "unsupported-format")
+    edited(c, lambda e: e.update(entryFormat=3))
     done(c)
+
+    c = case(
+        "entry-format-1",
+        "A valid entryFormat 1 entry, which has no entryId. Readers refuse it; it has to be "
+        "converted first (§5.5).",
+        "unsupported-format",
+    )
+    edited(c, lambda e: (e.update(entryFormat=1), e.pop("entryId")))
+    done(c)
+
+    c = case("no-entry-id", "No entryId member.", "schema")
+    edited(c, lambda e: e.pop("entryId"))
+    done(c)
+
+    for name, value, description in [
+        ("entry-id-uppercase", "A" * 64, "entryId must be lowercase hex."),
+        ("entry-id-short", "abc", "entryId must be 64 hex digits."),
+        ("entry-id-number", 7, "entryId must be a string."),
+    ]:
+        c = case(name, description, "schema")
+        edited(c, lambda e, v=value: e.update(entryId=v))
+        done(c)
 
     c = case("no-entry-format", "No entryFormat member.", "schema")
     edited(c, lambda e: e.pop("entryFormat"))
@@ -962,7 +999,7 @@ def gen_read_errors() -> None:
 
     c = case("file-renamed", "The file holds a valid entry for a different key.", "key-mismatch")
     other = ref.make_key({"model": "anthropic/claude-haiku-4.5", "prompt": "Say bye."})
-    entry, _ = ref.build_entry(other, MIN_META, reply="Bye!")
+    entry, _ = ref.build_entry(other, MIN_META, c.entry_id, reply="Bye!")
     c.put_entry(entry)
     done(c)
 
@@ -1063,6 +1100,44 @@ KEY_TOTAL_ROW = {
     "limitUsd": 10,
     "source": "record-run",
 }
+USAGE_ROW = {
+    "ledgerFormat": 1,
+    "kind": "subscription-usage",
+    "at": "2026-11-29T18:40:12.345Z",
+    "by": "developer",
+    "provider": "claude-cli",
+    "source": "run my-run start",
+    "status": "allowed",
+    "limitType": "five_hour",
+    "resetsAt": "2026-11-29T22:50:00.000Z",
+    "isUsingOverage": False,
+    "overageStatus": "rejected",
+    "overageDisabledReason": "out_of_credits",
+    "probeCostUsd": 0.0001934,
+    "windows": {
+        "five_hour": {
+            "utilization": 0.22,
+            "resetsAt": "2026-11-29T22:50:00.000Z",
+            "status": "allowed",
+        },
+        "seven_day": {
+            "utilization": 0.15,
+            "resetsAt": "2026-12-03T00:00:00.000Z",
+            "status": "allowed",
+        },
+    },
+}
+REFUSED_USAGE_ROW = {
+    "ledgerFormat": 1,
+    "kind": "subscription-usage",
+    "at": "2026-11-29T23:01:00.000Z",
+    "by": "developer",
+    "provider": "claude-cli",
+    "status": "rejected",
+    "limitType": "five_hour",
+    "resetsAt": "2026-11-30T03:50:00.000Z",
+    "windows": {},
+}
 LEDGER_ROWS = [
     (
         "call",
@@ -1071,6 +1146,16 @@ LEDGER_ROWS = [
     ),
     ("call-full", "Every member of a call row.", FULL_CALL_ROW),
     ("key-total", "A snapshot of an API key's total spending.", KEY_TOTAL_ROW),
+    (
+        "subscription-usage",
+        "A reading of a subscription's usage limits, with two windows.",
+        USAGE_ROW,
+    ),
+    (
+        "subscription-usage-refused",
+        "A probe refused at the usage limit: no windows, but the limit and its reset time.",
+        REFUSED_USAGE_ROW,
+    ),
 ]
 
 
@@ -1079,6 +1164,15 @@ def _line(row: dict[str, Any]) -> str:
 
 
 LEDGER_READS = [
+    (
+        "unknown-window-members",
+        "Members of a window that a reader doesn't know are ignored.",
+        ref.canonical(
+            {**REFUSED_USAGE_ROW, "windows": {"opus_weekly": {"utilization": 0.5, "future": 1}}}
+        )
+        + "\n",
+        [{**REFUSED_USAGE_ROW, "windows": {"opus_weekly": {"utilization": 0.5, "future": 1}}}],
+    ),
     (
         "crlf-and-blank-lines",
         "CRLF line endings (after core.autocrlf) and blank lines are accepted.",
@@ -1150,6 +1244,30 @@ LEDGER_READ_ERRORS = [
         "schema",
     ),
     ("kind-missing", "Every row has a kind.", _without(CALL_ROW, "kind"), "schema"),
+    (
+        "no-windows",
+        "A subscription-usage row needs windows, even if it's empty.",
+        _without(REFUSED_USAGE_ROW, "windows"),
+        "schema",
+    ),
+    (
+        "window-not-object",
+        "Each window is an object.",
+        {**USAGE_ROW, "windows": {"five_hour": 0.22}},
+        "schema",
+    ),
+    (
+        "negative-utilization",
+        "utilization is non-negative.",
+        {**USAGE_ROW, "windows": {"five_hour": {"utilization": -0.1}}},
+        "schema",
+    ),
+    (
+        "window-reset-not-timestamp",
+        "A window's resetsAt is a timestamp, not Unix seconds.",
+        {**USAGE_ROW, "windows": {"five_hour": {"resetsAt": 1795992600}}},
+        "schema",
+    ),
 ]
 
 
@@ -1212,14 +1330,7 @@ def main() -> None:
         for case in ENTRY_CASES:
             root = Path(tmp) / case["name"]
             ref.init_cache(root)
-            ref.write_entry(
-                root,
-                env_from(case["key"]),
-                case["meta"],
-                reply=mark_vectors(case.get("reply")),
-                error=case.get("error"),
-                failure_id=case.get("failureId"),
-            )
+            write_case(root, case)
             assert tree_files(root) == tree_files(VECTORS / "entries" / case["name"] / "cache"), (
                 case["name"]
             )

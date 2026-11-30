@@ -6,6 +6,7 @@ about $0.000002. Claude CLI calls are recorded when `claude` is on the PATH outs
 using the owner's subscription, so there are only two small Haiku calls, and one of them
 names an unknown model, so it uses nothing. Otherwise (CI) the caches run in replay mode,
 so these tests check that committed entries replay with no key, no CLI, and no network.
+The usage probe (#8) can't be replayed, so its test runs only with LLMEMO_LIVE_PROBE=1.
 To re-record an entry, delete its files from tests/cache/ and run the tests in the
 codespace.
 """
@@ -153,3 +154,15 @@ def test_no_secret_in_the_cache_or_ledger(ledger: Ledger) -> None:
     for path in [*CACHE.rglob("*"), *ledger.root.rglob("*")]:
         if path.is_file():
             assert KEY.encode() not in path.read_bytes(), path
+
+
+@pytest.mark.skipif(
+    not (HAVE_CLAUDE and os.environ.get("LLMEMO_LIVE_PROBE")),
+    reason="a usage probe can't be replayed, so it costs on every run; set LLMEMO_LIVE_PROBE=1",
+)
+def test_claude_cli_usage_probe(spend_limit: SpendLimit, ledger: Ledger) -> None:
+    """#8: one real probe, read and recorded in this repo's ledger (M7)."""
+    reading = claude.record_usage(ledger, source="llmemo live tests", spend_limit=spend_limit)
+    assert reading is not None, "the CLI reported no usage; is it logged in to a subscription?"
+    assert reading.windows, "a subscription reports at least one window"
+    assert all(w.utilization is None or 0 <= w.utilization <= 2 for w in reading.windows.values())

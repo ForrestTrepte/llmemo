@@ -12,6 +12,7 @@
   "meta": {
     "recordedAt": "2026-11-20T22:15:00.000Z"
   },
-  "id": "501ab2e058a83f4cee1cabdf663d6845b25585e2c8fe6f8bb5e4826cec6c4e06",
+  "entryId": "da92cddf06dac6418976b0cde6336c4552ed5a578af406c7e5f580a5760f9c59",
+  "keyHash": "501ab2e058a83f4cee1cabdf663d6845b25585e2c8fe6f8bb5e4826cec6c4e06",
   "expectedReply": "Hi!"
 }

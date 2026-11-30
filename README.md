@@ -2,12 +2,13 @@
 
 A record-and-replay cache for LLM calls, stored as plain files that are committed to git.
 
-**Status (2026-11-22): version 0.2.0 of the Python package is released** to the
+**Status (2026-11-30): version 0.3.0 of the Python package is released** to the
 [format spec](spec/README.md): keys and hashing, the stored form, file and memory stores,
-`call()`/`acall()`, record and replay modes, refresh, failures, stats, hooks, locking, and
-the spending limit and spending ledger, and the built-in Claude CLI and OpenRouter
-backends (A10). It passes every shared test vector. The maintenance tools (T3–T5) aren't
-written yet. This README holds the project's goals and requirements. The first implementation will be a Python package, and its first
+`call()`/`acall()`, record and replay modes, refresh, failures, stats, hooks, locking, the
+spending limit and spending ledger, random entry IDs (K11), listing, finding, and verifying
+entries, subscription usage readings (M8), and the built-in Claude CLI and OpenRouter
+backends (A10). It passes every shared test vector. Pruning (T3), the cost report (T4), and
+verify's secret scan (T5) aren't written yet. This README holds the project's goals and requirements. The first implementation will be a Python package, and its first
 user is [ConceptExpansion](https://github.com/ForrestTrepte/ConceptExpansion). A TypeScript
 package that reads and writes the same cache format may follow, in this same repository.
 
@@ -16,7 +17,7 @@ package that reads and writes the same cache format may follow, in this same rep
 Install the Python package from this repository. There's no PyPI release.
 
 ```
-uv add "llmemo @ git+https://github.com/ForrestTrepte/llmemo@v0.2.0#subdirectory=python"
+uv add "llmemo @ git+https://github.com/ForrestTrepte/llmemo@v0.3.0#subdirectory=python"
 ```
 
 Your `uv.lock` pins the exact commit. Change the tag in that command to upgrade. The package's
@@ -67,6 +68,17 @@ Things to know:
   `ClaudeCli` raises `UsageLimitReached` (a `BackendError`) with `resets_at`, a UTC
   `datetime`, or `None` if the CLI didn't say. It's never saved as a failure. Stop the run,
   and rerun after `resets_at`: everything recorded so far replays from the cache.
+- **Measure a run against the subscription's limits** with
+  `claude.record_usage(ledger, source="run my-run start")` before the run's first call,
+  and again with `"… end"` in a `finally`. Each writes a reading of every limit window to
+  the ledger (M8). A probe costs about $0.0002 API-equivalent and a few seconds, and
+  covers the whole account, so skip it when a run only replays. To count the probes
+  against the run's spending limit, pass `spend_limit=cache.spend_limit`.
+- **Re-record a call** with `refresh=True` on that call. It's replaced once per `Cache`,
+  and later calls in the run hit the new entry.
+- **If the cache is damaged**, errors don't name the file, since file names are hashes of
+  requests that may be private (K11). Run `cache.verify()`, which lists every damaged file
+  with its path.
 - **Parse and validate the reply every time.** llmemo stores the raw reply. A reply that
   arrived but is invalid is cached like any other (E5).
 
@@ -141,10 +153,11 @@ last commit that has it), and `[T]`, `[WS]`, and `[SC]` stand for Threshold, Wor
 
 ### Keys
 
-- **K1. Stable hash.** The entry ID is the SHA-256 of the key's canonical JSON, as
-  lowercase hex. Python and TypeScript must produce identical bytes, so canonicalization
-  follows RFC 8785 ([spec/format.md](spec/format.md) §2). It never uses Python's `hash()`,
-  `repr`/`str` of objects, or pickle. `[CE 1] [T]`
+- **K1. Stable hash.** The key hash is the SHA-256 of the key's canonical JSON, as
+  lowercase hex, and names the entry's file. Python and TypeScript must produce identical
+  bytes, so canonicalization follows RFC 8785 ([spec/format.md](spec/format.md) §2). It
+  never uses Python's `hash()`, `repr`/`str` of objects, or pickle. The key hash isn't
+  the ID llmemo hands out (K11). `[CE 1] [T]`
 - **K2. The caller defines the key.** The caller passes the key as plain JSON data:
   backend, exact model ID (not an alias), system prompt, messages, tools, every setting,
   and the output schema. llmemo doesn't guess at fields. `[CE 2] [T]`
@@ -170,6 +183,12 @@ last commit that has it), and `[T]`, `[WS]`, and `[SC]` stand for Threshold, Wor
 - **K10. Every read checks the key.** Each entry stores its full key. On read, the
   stored key is compared with the requested one, which catches hash collisions and
   edited files. `[T]`
+- **K11. Entry IDs say nothing about the request.** Each entry has a random ID, assigned
+  when it's recorded and stored in the entry. Results, hooks, ledger rows, logs, and
+  error messages use it. They never show the key hash, or the hash of a stored text, since
+  either is a fingerprint: a published one lets anyone confirm a guess about a private
+  request ([spec/format.md](spec/format.md) §5.5). An entry converted from the first
+  format keeps the key hash it already had as its ID, until it's refreshed. `[user]`
 
 ### Entries
 
@@ -262,10 +281,12 @@ last commit that has it), and `[T]`, `[WS]`, and `[SC]` stand for Threshold, Wor
 There is no default mode. The caller must choose one. `[user]`
 
 - **M1. Read-write:** a miss calls the backend and records the result. `[CE 15] [T]`
-- **M2. Cache-only (replay):** a miss raises an error that names the label, variant,
-  attempt, and hash, and says how to record the entry. CI and tests use this mode. `[CE 16] [T]`
-- **M3. Refresh** selected entries, chosen by label, tag, or hash, by calling again and
-  replacing them. `[CE 17] [T] [WS]`
+- **M2. Cache-only (replay):** a miss raises an error that names the label, variant, and
+  attempt (not the key hash, K11), and says how to record the entry. CI and tests use this mode. `[CE 16] [T]`
+- **M3. Refresh** selected entries by calling again and replacing them. The caller
+  selects them call by call (`refresh=True`), by whatever it knows, such as the label or
+  a tag. Each entry is replaced at most once per cache, so later calls in the same run
+  hit the new entry. `[CE 17] [T] [WS]`
 - ~~**M4. Dry run:** count misses and estimate their cost without calling.~~ `[CE 18]`
   Withdrawn on 2026-11-20. No project has one. In a multi-step run, every call after the
   first miss depends on the missing reply, so a dry run can't count them. A
@@ -287,6 +308,11 @@ There is no default mode. The caller must choose one. `[user]`
   total, as the provider reports it, show spending the call rows don't see. llmemo's own
   development spending is kept this way too. Specified in
   [spec/format.md](spec/format.md) §10. `[T] [user]`
+- **M8. Subscription usage readings:** a run on a subscription can record, in the ledger
+  (M7), how much of each usage-limit window the account had used, before and after the
+  run. A small probe call makes the reading, so it can be planned in terms of the limits
+  (e.g. "about 20% of the 5-hour window"). Specified in [spec/format.md](spec/format.md)
+  §10.2 and [spec/backends.md](spec/backends.md) §1.5. `[user]`
 
 ### API
 
@@ -338,7 +364,9 @@ There is no default mode. The caller must choose one. `[user]`
 - **T4. Cost and latency report:** what a run (or a set of entries) would have cost, and
   how long it would have taken, without the cache. `[T] [SC] [WS]`
 - **T5. Verify:** every entry parses and matches its hash and key, there are no leftover
-  locks or temporary files, and no known secret value appears anywhere. `[T]`
+  locks or temporary files, and no known secret value appears anywhere. It's the one
+  place llmemo shows file names, which are hashes (K11). `Cache.verify()` does all but
+  the secret scan, which comes later. `[T]`
 - **T6. (later) Explain a miss** by showing which field differs from the nearest entry
   with the same label. `[CE 25]`
 - **T7. (later) Command-line tool** for stats, showing entries, verifying, pruning, and
@@ -391,16 +419,25 @@ uv run ruff format ..
 
 To regenerate and check the test vectors, see [spec/README.md](spec/README.md).
 
+[python/llmemo-api.pyi](python/llmemo-api.pyi) lists the package's public API: every name
+in `__all__`, with signatures, public members, and the first paragraph of each docstring.
+It's generated, in stub syntax only so editors and GitHub highlight it, and nothing imports
+it. `tests/test_api.py` fails when it's out of date, so every API change shows in a diff.
+After changing the API on purpose, run `uv run python tests/test_api.py` from `python/` and
+commit the file with the change.
+
 `tests/test_live.py` makes real calls through the built-in backends and records them in the
 committed cache `python/tests/cache/`: OpenRouter calls when `OPENROUTER_API_KEY` is set,
 and Claude CLI calls when `claude` is on the PATH outside CI (one small Haiku call on the
 subscription, plus one with an unknown model, which uses nothing). Otherwise it replays
-that cache, which is what CI does. `tests/test_examples.py` runs each script in
+that cache, which is what CI does. The usage probe (M8) can't be replayed, so its live test
+runs only with `LLMEMO_LIVE_PROBE=1`, and adds a ledger row each time. `tests/test_examples.py` runs each script in
 `python/examples/` in replay mode against its committed cache in `examples/cache/`. After
 changing an example, record its new entries with `LLMEMO_MODE=record` and commit them. Every live call in a run shares one $0.10
 `SpendLimit` (`tests/conftest.py`), and each call they pay for adds a row to this repo's
-ledger in `llm-spend/`. Commit the ledger along with the entries it paid for. To re-record an entry, delete its files and rerun in
-the codespace.
+ledger in `llm-spend/`. Commit the ledger along with the entries it paid for. To re-record an entry, pass
+`refresh=True` for that call in the codespace, or delete the entry file (find it with
+`grep -rl <entry ID> tests/cache`) and rerun.
 
 **CI** ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs on GitHub Actions for
 every push to `main`, every pull request, and on demand from the Actions tab. It runs the
@@ -495,6 +532,27 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-22 | A usage limit is failure kind `usage-limit`, raised as `UsageLimitReached` with `resets_at` and `limit_type`. It's never stored, whatever `failures` is. `ClaudeCli` detects it from the CLI's `api_error: "usage_limit_reached"` and reads the reset time from `api_error_params.rate_limit_info`, with no guessing from message text | A harness can stop and resume from the cache (ConceptExpansion's feedback). A stored one would replay after the limit resets. The CLI marks those members internal, so if they change, the call falls back to `http`/`process` |
 | 2026-11-22 | The devcontainer doesn't keep `~/.claude` on a volume. A rebuild starts Claude Code fresh, so log in again | The volume only helped across rebuilds of one codespace, missed `~/.claude.json`, and needed a root `chown`. Anything worth keeping goes in checked-in files (CLAUDE.md) |
 | 2026-11-22 | Version 0.2.0, tagged `v0.2.0`. It's a minor version, not 0.1.1 | It adds `UsageLimitReached` and `LLMEMO_DEVELOPER`, and changes ledger file names and the missing-folder error. A 0.x package bumps its minor version for new or changed behaviour |
+| 2026-11-29 | Issues #5–#8 all go into 0.3.0, one commit each | ConceptExpansion, the only user, asked for them and upgrades at once |
+| 2026-11-29 | `log_calls="misses"` prints only calls that reached the backend (#6). `True` means `"all"` | A replayed run prints hundreds of hit lines that bury the few that cost money or failed |
+| 2026-11-29 | `Cache.entries()` yields every entry as an `Entry`, checked as a lookup checks it, with no filters (#5). Key, reply, and error load their text files when first used. Each `Store` has `names()` | With no index, filters in llmemo would be the same checks callers write. Lazy loading keeps listing by metadata cheap |
+| 2026-11-29 | Entry IDs become random 64-hex IDs stored in the entry (`entryFormat` 2, #7). The SHA-256 of the key is the **key hash**, used only for file names and lookups | A key hash is a fingerprint of its request, so a published one (e.g. in the committed ledger) lets anyone confirm a guess about a private request. 64 hex keeps the ledger format unchanged |
+| 2026-11-29 | No key hash or text-file hash appears in results, hooks, ledgers, logs, or error messages. `CacheMiss` names label, variant, and attempt only, a failure with no entry is logged without an ID, and a damaged file is named only in `FormatError.file` | Logs and CI output are often public. If misses become hard to identify, find another way then |
+| 2026-11-29 | Readers accept only `entryFormat` 2. `assign_ids()` converts a format 1 cache, keeping each old ID in `previousEntryIds`, and is deprecated from the start (removed in 0.4.0). `Cache.entry_id()` is renamed `key_hash()` with no alias, and `CallInfo.entry_id` is `CallInfo.key_hash` | Only ConceptExpansion has format 1 caches, and it converts once. One entry schema keeps readers and `find()` simple, and old ledger rows still resolve |
+| 2026-11-30 | `Cache.verify()` (T5) returns a list of `Problem`s (path, code, message): the §8 checks on every entry and failure record, each stored key against its file name, every text and vector file, and locks, temporary files, and unexpected files. No secret scan yet. It never creates a cache | Bad-file errors will stop naming files (K11) and point here instead, so it has to exist first. A method, not a command-line tool, while T7 waits |
+| 2026-11-30 | Key hashes stay inside the store. `KeyHash` is a private opaque type whose `str`, `repr`, and formatting show `KeyHash(<hidden>)`. Only `reveal_key_hash()` gives the hex, and a test requires a `# key-hash-ok: <reason>` comment on every call. `Store` methods take an `EntryRef` or `KeyHash`, `Store.names()` is replaced by `entry_refs()` and `blob_names()`, and `FileStore` re-raises its `OSError`s without paths. `Cache.key_hash()`, `Entry.key_hash`, `CallInfo.key_hash`, `FormatError.file`, and `MemoryStore.files()` are gone | Makes K11 checkable: every place a key hash leaves its type is a marked line, and strict typing rejects a `KeyHash` where a string is expected. Nobody had a use for the hash itself |
+| 2026-11-30 | No message, warning, or exception names a cache file or prefix folder (3 hex digits of a hash are enough to rule out most wrong guesses). Bad-file errors say to run `Cache.verify()`, the one place that shows paths | Logs and CI output are often public |
+| 2026-11-30 | Refresh is a per-call `refresh=True`, replacing the `Cache(refresh=predicate)` option. Still once per key per `Cache`, and ignored in replay mode (with one warning) | The caller already knows which calls to refresh. No project used the predicate, and selecting by hash needed the key hash in `CallInfo` |
+| 2026-11-30 | No `previousEntryIds`. Refresh gives a new ID, and the old one finds nothing. The converter, renamed `convert_format_1()`, keeps each entry's key hash as its `entryId` (failure records get random IDs) and returns how many files it converted. It's marked with PEP 702's `@deprecated`, from `warnings` on Python 3.13 and a small shim on 3.12, so type checkers flag calls without a runtime dependency on `typing_extensions`. Replaces the 2026-11-29 decision about `assign_ids()` and `previousEntryIds` | An old ID would find the refreshed reply, which isn't the one it recorded, so not finding anything is more honest. Converted IDs were already public in ledgers, and keeping them means old ledger rows and run files match directly |
+| 2026-11-30 | `ClaudeCli.usage()` reads the subscription's limits from a probe call's `rate_limit_event` (`stream-json`), and `record_usage()` writes it as a `subscription-usage` ledger row (#8, M8). Every window is kept by name; the other members come from a fixed list. Normal calls stay on `--output-format json`. A probe that gets no reading warns and returns `None` | Same pattern as `record_key_total`. The event is undocumented, so a fixed list keeps whatever a future CLI adds out of committed files (E4), and a missing reading never stops a run |
+| 2026-11-30 | The live probe test runs only with `LLMEMO_LIVE_PROBE=1` | A probe can't be recorded and replayed, so it would spend and add a ledger row on every local test run |
+| 2026-11-30 | The public API is listed in a generated, committed `python/llmemo-api.pyi`, and a test fails when it's out of date. It's in stub syntax for highlighting, outside mypy's files and excluded from ruff | API changes show in review diffs. A `.txt` would need editor settings to highlight, and a real stub next to the package would be read by type checkers |
+| 2026-11-30 | Every `Store` is implemented in llmemo (`FileStore`, `MemoryStore`). `Store` is exported only to type the `Cache` argument, and its methods take private types (`EntryRef`, `KeyHash`) that may change in any release. Revisit this if a user needs a custom store that doesn't belong in llmemo | Keeping key hashes inside the store (K11) is easier to check when every store is llmemo's own code, and no user has needed another store |
+| 2026-11-30 | `Mode`, `Failures`, and `LogCalls` (the `Literal` aliases for `Cache`'s options) are exported | Strict callers can annotate a variable they pass to `Cache(...)` |
+| 2026-11-30 | Constructor options that llmemo only reads internally are private: `Cache`'s store, failures, tags, `recorded_by`, `code_version`, hooks, ledger, and size limits, `FileStore`'s lock and poll timings, and `SpendLimit`'s warned flag. `Cache.mode` is a read-only property | Changing them after construction isn't supported. `mode` stays readable because `LLMEMO_MODE` can override the code, so it's the only way to learn the actual mode |
+| 2026-11-30 | Attributes callers have a reason to read are read-only properties: `Cache.spend_limit`, `FileStore.root`, `SpendLimit.usd` and `spent_usd`, and `Ledger`'s `root`, `branch`, `developer`, `session`, `run`, and `path`. The rest are private, including `ClaudeCli`'s executable, timeout, and billing and `OpenRouter`'s key variable, URL, and timeout. `Cache.stats` returns a snapshot, and `Cache.reset_stats()` resets the totals. Exceptions keep plain attributes | A property can be added later without breaking anyone, but not removed. A snapshot can't be changed by accident, and reading it twice gives the same numbers |
+| 2026-11-30 | `OpenRouter(float32=True)` is replaced by `embeddings_dtype="f32"` (default `"f64"`), also a read-only property | Uses the same values as `Vector(dtype=...)`, and names what it applies to. Nobody uses OpenRouter embeddings yet |
+| 2026-11-30 | `SpendLimit.check()` and `charge()`, `Stats.add()`, `Totals.add()`, and `Ledger.record_call()` are private. `ClaudeCli.usage()` and `record_usage()` take `spend_limit=` (a `SpendLimit`, such as a cache's `spend_limit`), which they check before probing and charge with the probe's cost | Only llmemo calls them, and a caller who charged a cached call would count it twice. The probe was the one paid call outside a `Cache` that needed the limit. If callers need to charge their own uncached calls, `check()`/`charge()` can be made public again without breaking anyone |
+| 2026-11-30 | Version 0.3.0, tagged `v0.3.0` | It changes the entry format (`entryFormat` 2), removes `Cache.entry_id()` and the `refresh` predicate, and adds entry listing, `verify()`, usage readings, and a reviewed public API |
 
 ## Open questions
 
@@ -502,16 +560,28 @@ None right now.
 
 ## Next steps
 
-1. **Tell ConceptExpansion** what 0.2.0 changes for it. Don't edit that repo unless the
-   owner asks:
-   - Upgrade by running the install command in [Using llmemo](#using-llmemo) (`@v0.2.0`).
+0. **Merge `release-0.3.0` into `main`** through a pull request, then tag the merge commit
+   `v0.3.0` and push the tag (see Releasing). The install commands already say `@v0.3.0`.
+1. **Tell ConceptExpansion** what 0.2.0 and 0.3.0 change for it. Don't edit that repo
+   unless the owner asks:
+   - Upgrade by running the install command in [Using llmemo](#using-llmemo) (`@v0.3.0`).
+   - Run `convert_format_1` once on each cache. It's deprecated and goes away in 0.4.0.
    - Catch `UsageLimitReached` to stop at a usage limit and resume after `resets_at`.
    - Its ledger now goes in one file named after git's `user.name`. It should concatenate
      its `ForrestTrepte.jsonl` and `Forrest-Trepte.jsonl` on each branch. Rows don't hold
      the developer, so that's safe.
-   - Replaying before the first recording now raises `CacheMiss`, not `FormatError`.
+   - Replaying before the first recording raises `CacheMiss`, not `FormatError`, and
+     `CacheMiss` no longer has `entry_id`.
+   - `Cache.entry_id()` is gone, and `refresh` is a per-call flag (`refresh=True`).
+   - New: `Cache.entries()`, `find()`, `verify()`, `reset_stats()`, `log_calls="misses"`,
+     and `ClaudeCli.record_usage()` (pass `spend_limit=cache.spend_limit`). `Mode`,
+     `Failures`, and `LogCalls` are exported.
+   - `Cache.stats` is a snapshot. `Cache` options such as `store`, `tags`, and `ledger`
+     are no longer attributes, and `Cache.mode` and `spend_limit` are read-only.
+   - `OpenRouter(float32=True)` is now `embeddings_dtype="f32"`.
+   - K1 (`[CE 1]`), M2 (`[CE 16]`), and M3 (`[CE 17]`) are reworded.
 2. **Maintenance tools:** a spending report from the ledgers (`summarize_spending`
    exists; compare it with the latest `key-total` row, which `OpenRouter.record_key_total`
-   writes, to show unseen spending), prune (T3, from hashes collected by `on_entry_used`),
-   a cost and latency report (T4, from `Stats`), and verify (T5, the §8 checks on every
-   file, plus leftover locks and temp files and known secret values).
+   writes, to show unseen spending), prune (T3, from IDs collected by `on_entry_used`),
+   a cost and latency report (T4, from `Stats`), and verify's scan for known secret
+   values (T5).

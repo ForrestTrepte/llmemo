@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import re
+import secrets
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, final
 
 from ._errors import FormatError
 from ._json import MAX_SAFE_INTEGER, canonical_bytes, json_file_bytes, parse_json
 from ._stored import HEX64, LoadBlob, Where, check_refs, from_stored, sha256_hex, to_stored
 
 KEY_FORMAT = 1
-ENTRY_FORMAT = 1
+ENTRY_FORMAT = 2
+LEGACY_ENTRY_FORMAT = 1  # read only by convert_format_1 (§5.5)
 LAYOUT_FORMAT = 1
 
 DEFAULT_MAX_ENTRY_BYTES = 1024 * 1024  # §8
@@ -54,8 +56,77 @@ def make_key(
     return env
 
 
-def entry_id_of(env: dict[str, Any]) -> str:
-    return sha256_hex(canonical_bytes(env))
+# §7.1 File names. They take a key hash as a string, so they reveal nothing themselves:
+# the caller reveals it, on a line marked `# key-hash-ok:`.
+
+
+def entry_file_name(key_hash_hex: str, failure_id: str | None = None) -> str:
+    """An entry's file name, or a failure record's when `failure_id` is given."""
+    if failure_id is None:
+        return f"{key_hash_hex}.json"
+    assert FAILURE_ID.fullmatch(failure_id), "invalid failure ID"
+    return f"{key_hash_hex}.{failure_id}.failure.json"
+
+
+def in_prefix_folder(name: str) -> str:
+    """A file's path relative to the cache root: its prefix folder, then its name."""
+    return f"{name[:3]}/{name}"
+
+
+@final
+class KeyHash:
+    """A key hash (§3.2), kept opaque so it can't reach output by accident (K11).
+
+    It names an entry's files, and it's a fingerprint of the request. Printing, formatting,
+    or `repr` shows `KeyHash(<hidden>)`, and strict type checking rejects it where a
+    string is expected. Only `reveal_key_hash()` gives the hex, and every call to it must
+    carry a `# key-hash-ok: <reason>` comment on the same line, which
+    `tests/test_package.py::test_every_key_hash_reveal_says_why` checks.
+    """
+
+    __slots__ = ("_hex",)
+
+    def __init__(self, hex: str) -> None:
+        if not HEX64.fullmatch(hex):
+            raise ValueError("a key hash is 64 lowercase hex digits")
+        self._hex = hex
+
+    def __repr__(self) -> str:
+        return "KeyHash(<hidden>)"
+
+    __str__ = __repr__
+
+    def __format__(self, spec: str) -> str:
+        return repr(self)
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, KeyHash) and other._hex == self._hex
+
+    def __hash__(self) -> int:
+        return hash(self._hex)
+
+    def reveal_key_hash(self) -> str:
+        """The 64 hex digits. Call it only to name files, with a `# key-hash-ok:` comment."""
+        return self._hex
+
+
+@dataclass(frozen=True)
+class EntryRef:
+    """Where a store keeps an entry, or a failure record when `failure_id` is set."""
+
+    key_hash: KeyHash
+    failure_id: str | None = None
+
+
+def key_hash_of(env: dict[str, Any]) -> KeyHash:
+    """§3.2: names the entry's files. A fingerprint of the request, so it's never handed
+    out (K11)."""
+    return KeyHash(sha256_hex(canonical_bytes(env)))
+
+
+def new_entry_id() -> str:
+    """§5.5: a random ID that says nothing about the request (K11)."""
+    return secrets.token_hex(32)
 
 
 def _check_stored_key(env: object) -> None:
@@ -137,6 +208,7 @@ def check_error(error: object) -> None:
 class Built:
     """An entry ready to write: its file bytes, and the text and vector files it needs."""
 
+    key_hash: KeyHash
     entry_id: str
     data: bytes
     blobs: dict[str, bytes]
@@ -146,14 +218,21 @@ def build_entry(
     env: dict[str, Any],
     meta: dict[str, Any],
     *,
+    entry_id: str,
     reply: object = None,
     error: dict[str, Any] | None = None,
 ) -> Built:
-    """The bytes of an entry file (or failure record) and its blobs. One of reply or error."""
+    """The bytes of an entry file (or failure record) and its blobs. One of reply or error.
+
+    `entry_id` is normally `new_entry_id()`; the test vectors pass fixed ones (§5.5).
+    """
     check_meta(meta)
+    if not HEX64.fullmatch(entry_id):
+        raise ValueError(f"an entry ID is 64 lowercase hex digits, not {entry_id!r}")
     blobs: dict[str, bytes] = {}
     entry: dict[str, Any] = {
         "entryFormat": ENTRY_FORMAT,
+        "entryId": entry_id,
         "key": to_stored(env, "key", blobs),
         "meta": meta,
     }
@@ -164,7 +243,7 @@ def build_entry(
     content = to_stored(error if error is not None else reply, name, blobs)
     entry[name] = content
     entry["contentSha256"] = sha256_hex(canonical_bytes(content))
-    return Built(entry_id_of(env), json_file_bytes(entry), blobs)
+    return Built(key_hash_of(env), entry_id, json_file_bytes(entry), blobs)
 
 
 @dataclass
@@ -175,24 +254,40 @@ class Stored:
     content_name: Where  # "reply" or "error"
     content: Any
     meta: dict[str, Any]
+    entry_id: str
+    raw: dict[str, Any]  # the whole parsed file
 
 
-def parse_entry(data: bytes) -> Stored:
-    """§8 steps 3-5: parse an entry file and check its schema and content hash."""
+def parse_entry(data: bytes, *, legacy: bool = False) -> Stored:
+    """§8 steps 3-5: parse an entry file and check its schema and content hash.
+
+    With `legacy`, only an `entryFormat` 1 entry is accepted, and its entry ID is ""
+    (for convert_format_1).
+    """
     entry = parse_json(data)
     if not isinstance(entry, dict):
         raise FormatError("schema", "entry isn't an object")
     if "entryFormat" not in entry:
         raise FormatError("schema", "no entryFormat")
     fmt = entry["entryFormat"]
-    if type(fmt) is not int or fmt != ENTRY_FORMAT:
-        raise FormatError("unsupported-format", f"entryFormat {fmt!r}")
+    want = LEGACY_ENTRY_FORMAT if legacy else ENTRY_FORMAT
+    if type(fmt) is not int or fmt != want:
+        hint = ""
+        if fmt == LEGACY_ENTRY_FORMAT:
+            hint = " (written by llmemo 0.2 or earlier; convert the cache with llmemo.convert_format_1)"
+        raise FormatError("unsupported-format", f"entryFormat {fmt!r}{hint}")
     has_reply, has_error = "reply" in entry, "error" in entry
     if has_reply == has_error:
         raise FormatError("schema", "an entry needs exactly one of reply and error")
     name: Where = "reply" if has_reply else "error"
-    if entry.keys() != {"entryFormat", "key", "contentSha256", "meta", name}:
+    required = {"entryFormat", "key", "contentSha256", "meta", name}
+    if not legacy:
+        required.add("entryId")
+    if entry.keys() != required:
         raise FormatError("schema", f"entry members {sorted(entry)}")
+    entry_id = entry.get("entryId", "")
+    if not legacy and (not isinstance(entry_id, str) or not HEX64.fullmatch(entry_id)):
+        raise FormatError("schema", "entryId must be 64 lowercase hex digits")
     digest = entry["contentSha256"]
     if not isinstance(digest, str) or not HEX64.fullmatch(digest):
         raise FormatError("schema", "contentSha256")
@@ -204,7 +299,7 @@ def parse_entry(data: bytes) -> Stored:
         raise FormatError(
             "content-mismatch", "the stored reply or error doesn't match contentSha256"
         )
-    return Stored(entry["key"], name, entry[name], entry["meta"])
+    return Stored(entry["key"], name, entry[name], entry["meta"], entry_id, entry)
 
 
 def check_key_matches(stored: Stored, requested: dict[str, Any], load: LoadBlob) -> None:

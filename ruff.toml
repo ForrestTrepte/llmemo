@@ -1,6 +1,8 @@
 # Ruff settings for all Python in the repo: the package in python/ and the spec tools.
 line-length = 100
 target-version = "py312"
+# A generated listing of the public API, in stub syntax for highlighting. Not real code.
+extend-exclude = ["python/llmemo-api.pyi"]
 
 [lint]
 select = [

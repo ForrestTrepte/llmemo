@@ -187,7 +187,7 @@ function makeKey({ attempt, request, label, variant }) {
   return env;
 }
 
-const entryId = (env) => sha256(canonicalBytes(env));
+const keyHash = (env) => sha256(canonicalBytes(env)); // §3.2: names files, never handed out
 
 // §4 -------------------------------------------------------------------------------
 
@@ -314,19 +314,19 @@ const GITATTRIBUTES =
 const GITIGNORE = "# Written by llmemo.\n*.lock\n*.tmp\n";
 
 // The files a writer produces for one entry, as a map of relative path to bytes.
-function writeTree(env, meta, { reply, error, failureId }) {
+function writeTree(env, meta, { entryId, reply, error, failureId }) {
   const files = new Map([
     ["llmemo.json", jsonFile({ layoutFormat: 1 })],
     [".gitattributes", Buffer.from(GITATTRIBUTES)],
     [".gitignore", Buffer.from(GITIGNORE)],
   ]);
   const blobs = new Map();
-  const entry = { entryFormat: 1, key: toStored(env, blobs, false), meta };
+  const entry = { entryFormat: 2, entryId, key: toStored(env, blobs, false), meta };
   const contentName = error !== undefined ? "error" : "reply";
   entry[contentName] = toStored(error !== undefined ? error : reply, blobs, contentName === "reply");
   entry.contentSha256 = sha256(canonicalBytes(entry[contentName]));
   for (const [name, data] of blobs) files.set(`${name.slice(0, 3)}/${name}`, data);
-  const id = entryId(env);
+  const id = keyHash(env);
   const name = failureId ? `${id}.${failureId}.failure.json` : `${id}.json`;
   files.set(`${id.slice(0, 3)}/${name}`, jsonFile(entry));
   return files;
@@ -382,12 +382,13 @@ function readEntryFile(root, path, requested, limits) {
   const entry = parseFile(readFileSync(path));
   if (!isObject(entry)) fail("schema", "entry");
   if (!("entryFormat" in entry)) fail("schema", "no entryFormat");
-  if (entry.entryFormat !== 1) fail("unsupported-format", `entryFormat ${entry.entryFormat}`);
+  if (entry.entryFormat !== 2) fail("unsupported-format", `entryFormat ${entry.entryFormat}`);
   const hasReply = "reply" in entry;
   const hasError = "error" in entry;
   const contentName = hasReply ? "reply" : "error";
-  const expected = ["contentSha256", "entryFormat", "key", "meta", contentName].sort();
+  const expected = ["contentSha256", "entryFormat", "entryId", "key", "meta", contentName].sort();
   if (hasReply === hasError || canonical(Object.keys(entry).sort()) !== canonical(expected)) fail("schema", "entry members");
+  if (typeof entry.entryId !== "string" || !HEX64.test(entry.entryId)) fail("schema", "entryId");
   if (typeof entry.contentSha256 !== "string" || !HEX64.test(entry.contentSha256)) fail("schema", "contentSha256");
   checkMeta(entry.meta);
   fromStored(entry.key, "key", null, limits);
@@ -398,7 +399,7 @@ function readEntryFile(root, path, requested, limits) {
   if (canonical(key) !== canonical(requested)) fail("key-mismatch", path);
   const content = fromStored(entry[contentName], contentName, root, limits);
   if (hasError) checkError(content);
-  return { [contentName]: content, meta: entry.meta };
+  return { [contentName]: content, meta: entry.meta, entryId: entry.entryId };
 }
 
 function readEntry(root, requested, limits) {
@@ -406,7 +407,7 @@ function readEntry(root, requested, limits) {
   if (!existsSync(marker)) fail("not-a-cache", root);
   const info = parseFile(readFileSync(marker));
   if (!isObject(info) || info.layoutFormat !== 1) fail("unsupported-format", "layoutFormat");
-  const id = entryId(requested);
+  const id = keyHash(requested);
   const path = join(root, id.slice(0, 3), `${id}.json`);
   if (!existsSync(path)) return null;
   return readEntryFile(root, path, requested, limits);
@@ -423,7 +424,15 @@ const ledgerPath = (branch, developer) =>
 
 const isNonNegNumber = (x) => typeof x === "number" && x >= 0;
 const isString = (x) => typeof x === "string";
-const ROW_COMMON = { at: (x) => isString(x) && TIMESTAMP.test(x), by: isString };
+const isTimestamp = (x) => isString(x) && TIMESTAMP.test(x);
+// A subscription-usage row's windows (§10.2). Unknown members of a window are ignored.
+const isWindow = (w) =>
+  isObject(w) &&
+  (!("utilization" in w) || isNonNegNumber(w.utilization)) &&
+  (!("resetsAt" in w) || isTimestamp(w.resetsAt)) &&
+  (!("status" in w) || isString(w.status));
+const isWindows = (x) => isObject(x) && Object.values(x).every(isWindow);
+const ROW_COMMON = { at: isTimestamp, by: isString };
 const ROW_OPTIONAL_COMMON = { session: isString, run: isString };
 const ROW_KINDS = {
   call: [
@@ -433,6 +442,19 @@ const ROW_KINDS = {
   "key-total": [
     { provider: isString, usageUsd: isNonNegNumber },
     { limitUsd: isNonNegNumber, source: isString },
+  ],
+  "subscription-usage": [
+    { provider: isString, windows: isWindows },
+    {
+      status: isString,
+      limitType: isString,
+      resetsAt: isTimestamp,
+      isUsingOverage: (x) => typeof x === "boolean",
+      overageStatus: isString,
+      overageDisabledReason: isString,
+      probeCostUsd: isNonNegNumber,
+      source: isString,
+    },
   ],
 };
 
@@ -521,7 +543,7 @@ function markVectors(v) {
 for (const c of readJson(join(VECTORS, "keys.json"))) {
   const env = makeKey(c.input);
   check(`keys/${c.name} canonical`, canonical(env) === c.canonical, `\n  got  ${canonical(env)}\n  want ${c.canonical}`);
-  check(`keys/${c.name} sha256`, entryId(env) === c.sha256);
+  check(`keys/${c.name} sha256`, keyHash(env) === c.sha256);
 }
 
 for (const c of readJson(join(VECTORS, "invalid-keys.json"))) {
@@ -544,8 +566,13 @@ for (const name of readdirSync(join(VECTORS, "entries")).sort()) guard(`entries/
   const c = readJson(join(dir, "case.json"));
   const cache = join(dir, "cache");
   const env = makeKey(c.key);
-  check(`entries/${name} id`, entryId(env) === c.id);
-  const tree = writeTree(env, c.meta, { reply: markVectors(c.reply), error: c.error, failureId: c.failureId });
+  check(`entries/${name} key hash`, keyHash(env) === c.keyHash);
+  const tree = writeTree(env, c.meta, {
+    entryId: c.entryId,
+    reply: markVectors(c.reply),
+    error: c.error,
+    failureId: c.failureId,
+  });
   const onDisk = listFiles(cache);
   check(`entries/${name} file list`, canonical(onDisk) === canonical([...tree.keys()].sort()),
     `\n  disk  ${onDisk}\n  wrote ${[...tree.keys()].sort()}`);
@@ -555,14 +582,16 @@ for (const name of readdirSync(join(VECTORS, "entries")).sort()) guard(`entries/
   }
   if (c.failureId) {
     check(`entries/${name} lookup misses`, readEntry(cache, env, defaultLimits) === null);
-    const path = join(cache, c.id.slice(0, 3), `${c.id}.${c.failureId}.failure.json`);
+    const path = join(cache, c.keyHash.slice(0, 3), `${c.keyHash}.${c.failureId}.failure.json`);
     const r = readEntryFile(cache, path, env, defaultLimits);
     check(`entries/${name} error`, canonical(r.error) === canonical(c.expectedError));
+    check(`entries/${name} entry ID`, r.entryId === c.entryId);
   } else {
     const r = readEntry(cache, env, defaultLimits);
     if (c.error) check(`entries/${name} error`, canonical(r.error) === canonical(c.expectedError));
     else check(`entries/${name} reply`, canonical(r.reply) === canonical(c.expectedReply));
     check(`entries/${name} meta`, canonical(r.meta) === canonical(c.meta));
+    check(`entries/${name} entry ID`, r.entryId === c.entryId);
   }
 });
 
@@ -571,13 +600,14 @@ for (const kind of ["read-ok", "read-errors"]) {
     const dir = join(VECTORS, kind, name);
     const c = readJson(join(dir, "case.json"));
     const env = makeKey(c.key);
-    check(`${kind}/${name} id`, entryId(env) === c.id);
+    check(`${kind}/${name} key hash`, keyHash(env) === c.keyHash);
     const limits = { ...defaultLimits, ...c.limits };
     const read = () => readEntry(join(dir, "cache"), env, limits);
     if (kind === "read-errors") expectCode(`${kind}/${name}`, read, c.expectedErrorCode);
     else {
       const r = read();
       check(`${kind}/${name}`, r !== null && canonical(r.reply) === canonical(c.expectedReply));
+      check(`${kind}/${name} entry ID`, r !== null && r.entryId === c.expectedEntryId);
     }
   });
 }

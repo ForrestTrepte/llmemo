@@ -13,7 +13,14 @@ from typing import Any
 import pytest
 
 from llmemo import Cache, CacheMiss, FileStore, FormatError, ReplayedError, Vector
-from llmemo._entry import build_entry, logical_content, make_key, parse_entry
+from llmemo._entry import (
+    EntryRef,
+    build_entry,
+    key_hash_of,
+    logical_content,
+    make_key,
+    parse_entry,
+)
 from llmemo._json import canonical_bytes
 
 VECTORS = Path(__file__).resolve().parents[2] / "spec" / "vectors"
@@ -71,8 +78,8 @@ def test_key(case: dict[str, Any]) -> None:
     inp = case["input"]
     env = make_key(inp["request"], **key_args(inp))
     assert canonical_bytes(env) == case["canonical"].encode("utf-8")
-    cache = Cache(FileStore("unused"), mode="replay")
-    assert cache.entry_id(inp["request"], **key_args(inp)) == case["sha256"]
+    h = key_hash_of(env).reveal_key_hash()  # key-hash-ok: the vectors give key hashes
+    assert h == case["sha256"]
 
 
 @pytest.mark.parametrize("case", INVALID_KEYS, ids=[c["name"] for c in INVALID_KEYS])
@@ -99,17 +106,15 @@ def test_entry_write(folder: Path, tmp_path: Path) -> None:
     store = FileStore(tmp_path / "cache")
     store.open(create=True)
     env = make_key(case["key"]["request"], **key_args(case["key"]))
+    entry_id = case["entryId"]
     if "error" in case:
-        built = build_entry(env, case["meta"], error=case["error"])
+        built = build_entry(env, case["meta"], entry_id=entry_id, error=case["error"])
     else:
-        built = build_entry(env, case["meta"], reply=unmark(case["reply"]))
-    assert built.entry_id == case["id"]
+        built = build_entry(env, case["meta"], entry_id=entry_id, reply=unmark(case["reply"]))
+    assert built.key_hash.reveal_key_hash() == case["keyHash"]  # key-hash-ok: vectors give it
     for name, data in built.blobs.items():
         store.write_blob(name, data)
-    if "failureId" in case:
-        store.write_failure(built.entry_id, case["failureId"], built.data)
-    else:
-        assert store.publish(f"{built.entry_id}.json", built.data)
+    assert store.publish_entry(EntryRef(built.key_hash, case.get("failureId")), built.data)
     assert tree(tmp_path / "cache") == tree(folder / "cache")
 
 
@@ -122,18 +127,21 @@ def test_entry_read(folder: Path) -> None:
         # A failure record doesn't affect lookups (spec §5.3).
         with pytest.raises(CacheMiss):
             cache.call(request, no_call, **args)
-        path = folder / "cache" / case["id"][:3] / f"{case['id']}.{case['failureId']}.failure.json"
+        h = case["keyHash"]
+        path = folder / "cache" / h[:3] / f"{h}.{case['failureId']}.failure.json"
         stored = parse_entry(path.read_bytes())
         assert same(logical_content(stored, cache._load_blob), case["expectedError"])
+        assert stored.entry_id == case["entryId"]
     elif "expectedError" in case:
         with pytest.raises(ReplayedError) as e:
             cache.call(request, no_call, **args)
         assert same(e.value.error, case["expectedError"])
         assert e.value.kind == case["expectedError"]["kind"]
+        assert e.value.entry_id == case["entryId"]
     else:
         result = cache.call(request, no_call, **args)
         assert result.cached
-        assert result.entry_id == case["id"]
+        assert result.entry_id == case["entryId"]
         assert same(result.reply, case["expectedReply"])
         assert same(result.meta, case["meta"])
 
@@ -149,7 +157,7 @@ def test_read_ok(folder: Path) -> None:
     case = load(folder / "case.json")
     cache = Cache(folder / "cache", mode="replay")
     result = cache.call(case["key"]["request"], no_call, **key_args(case["key"]))
-    assert result.entry_id == case["id"]
+    assert result.entry_id == case["expectedEntryId"]
     assert same(result.reply, case["expectedReply"])
 
 

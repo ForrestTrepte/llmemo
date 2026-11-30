@@ -105,6 +105,46 @@ object is `structured_output`.
 A member is absent when its source is missing or isn't of the right type (an integer for
 token counts, a number for cost).
 
+### 1.5 Usage readings
+
+A usage reading ([format.md](format.md) §10.2, `subscription-usage`) comes from a probe:
+one call made on purpose, outside any cache, with the isolation of §1.2 and
+`--output-format stream-json --verbose` in place of `--output-format json`. The default
+model is `claude-haiku-5-5`, the prompt is short, and the system prompt asks for a
+one-word reply.
+
+With `stream-json`, the CLI writes one JSON object per line. A successful call includes
+one of type `rate_limit_event`, whose `rate_limit_info` member gives the reading. The
+event is undocumented, so a reader takes only these members, and only when they have the
+right type:
+
+| Row member | From `rate_limit_info` |
+|---|---|
+| `windows` | `unifiedWindows`: each member, with its `utilization` (a finite non-negative number), `resetsAt` (Unix seconds, converted to a timestamp), and `status` (a string). `{}` if absent |
+| `status` | `status` |
+| `limitType` | `rateLimitType` |
+| `resetsAt` | `resetsAt`, converted |
+| `isUsingOverage` | `isUsingOverage` |
+| `overageStatus` | `overageStatus` |
+| `overageDisabledReason` | `overageDisabledReason` |
+
+The overage members aren't documented, so they're stored as reported, without
+interpretation. The likely reading: overage is usage beyond the plan's limits, billed
+separately from prepaid credits. `isUsingOverage` says whether calls are being billed
+that way now; `overageStatus` says whether it's available (`rejected` when it isn't);
+and `overageDisabledReason` says why not, e.g. `out_of_credits` when there's no credit
+balance. They're reported whatever the windows' utilization, so `rejected` with
+`out_of_credits` doesn't mean anything has run out yet. It means a call that would go
+past a window's limit is refused (`UsageLimitReached`) instead of being billed. A
+probe with an unknown model doesn't give a reading: it costs nothing, but the CLI sends
+no `rate_limit_event` for a request the API refused (seen with Claude Code 2.1.332).
+
+`probeCostUsd` is the `total_cost_usd` of the line of type `result`. If the probe is
+refused at a usage limit (§1.3), there's no event, and the reading comes from the result
+line's `api_error_params.rate_limit_info` instead, usually with no windows. Anything else
+(the CLI fails, no event arrives, or `rate_limit_info` or `unifiedWindows` isn't an
+object) gives no reading, and nothing is written.
+
 ## 2. OpenRouter (`openrouter`)
 
 OpenRouter's HTTP API at `https://openrouter.ai/api/v1`, with the key sent only in the

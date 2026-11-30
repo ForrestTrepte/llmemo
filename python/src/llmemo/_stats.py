@@ -34,7 +34,7 @@ class Totals:
         """What the run would have cost if nothing had been cached (Goal 6)."""
         return self.cached_cost_usd + self.uncached_cost_usd
 
-    def add(self, meta: dict[str, Any], cached: bool) -> None:
+    def _add(self, meta: dict[str, Any], cached: bool) -> None:
         prefix = "cached" if cached else "uncached"
         if cached:
             self.hits += 1
@@ -82,11 +82,11 @@ class Stats:
         self._mutex = threading.Lock()
         self._groups: dict[tuple[str | None, str | None], Totals] = {}
 
-    def add(self, label: str | None, meta: dict[str, Any], cached: bool) -> None:
+    def _add(self, label: str | None, meta: dict[str, Any], cached: bool) -> None:
         model = meta.get("servedModel")
         group = (label, model if isinstance(model, str) else None)
         with self._mutex:
-            self._groups.setdefault(group, Totals()).add(meta, cached)
+            self._groups.setdefault(group, Totals())._add(meta, cached)
 
     def _sum(self, by: int | None) -> dict[Any, Totals]:
         out: dict[Any, Totals] = {}
@@ -154,26 +154,34 @@ class SpendLimit:
     def __init__(self, usd: float) -> None:
         if not usd >= 0:
             raise ValueError("the spending limit must be a non-negative number of US dollars")
-        self.usd = usd
-        self.spent_usd = 0.0
-        self.warned_unknown_cost = False
+        self._usd = usd
+        self._spent_usd = 0.0
+        self._warned_unknown_cost = False
         self._mutex = threading.Lock()
 
-    def check(self) -> None:
+    @property
+    def usd(self) -> float:
+        return self._usd
+
+    @property
+    def spent_usd(self) -> float:
+        return self._spent_usd
+
+    def _check(self) -> None:
         with self._mutex:
-            if self.spent_usd >= self.usd:
+            if self._spent_usd >= self._usd:
                 raise SpendLimitExceeded(
                     f"llmemo stopped before calling the backend: this run has spent"
-                    f" ${self.spent_usd:.4f}, and its limit is ${self.usd:.4f}"
+                    f" ${self._spent_usd:.4f}, and its limit is ${self._usd:.4f}"
                 )
 
-    def charge(self, cost_usd: float | None) -> bool:
+    def _charge(self, cost_usd: float | None) -> bool:
         """Add a call's cost. Returns False if the cost was unknown."""
         with self._mutex:
             if cost_usd is None:
                 return False
-            self.spent_usd += cost_usd
+            self._spent_usd += cost_usd
             return True
 
     def __repr__(self) -> str:
-        return f"SpendLimit(usd={self.usd}, spent_usd={self.spent_usd})"
+        return f"SpendLimit(usd={self._usd}, spent_usd={self._spent_usd})"
