@@ -30,7 +30,8 @@ Work on a branch, never on `main`. There are two modes:
 
 - **Review each commit (the default).** One commit per issue or self-contained change,
   plus a separate release commit. Before each commit, stop and show the user what it
-  will contain (the files, a summary, and the test results), and commit only after they
+  will contain (the files, a summary, the test results, and any change to
+  `python/llmemo-api.pyi`), and commit only after they
   approve. Each commit should pass the tests on its own. If work for several commits has
   piled up uncommitted, rebuild each commit's state in turn rather than committing it
   all together.

@@ -43,6 +43,7 @@ else:
                 warnings.warn(message, DeprecationWarning, stacklevel=2)
                 return f(*args, **kwargs)
 
+            inner.__deprecated__ = message  # type: ignore[attr-defined]  # as PEP 702 sets it
             return inner  # type: ignore[return-value]
 
         return wrap

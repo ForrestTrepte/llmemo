@@ -417,6 +417,13 @@ uv run ruff format ..
 
 To regenerate and check the test vectors, see [spec/README.md](spec/README.md).
 
+[python/llmemo-api.pyi](python/llmemo-api.pyi) lists the package's public API: every name
+in `__all__`, with signatures, public members, and the first paragraph of each docstring.
+It's generated, in stub syntax only so editors and GitHub highlight it, and nothing imports
+it. `tests/test_api.py` fails when it's out of date, so every API change shows in a diff.
+After changing the API on purpose, run `uv run python tests/test_api.py` from `python/` and
+commit the file with the change.
+
 `tests/test_live.py` makes real calls through the built-in backends and records them in the
 committed cache `python/tests/cache/`: OpenRouter calls when `OPENROUTER_API_KEY` is set,
 and Claude CLI calls when `claude` is on the PATH outside CI (one small Haiku call on the
@@ -536,6 +543,7 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-30 | No `previousEntryIds`. Refresh gives a new ID, and the old one finds nothing. The converter, renamed `convert_format_1()`, keeps each entry's key hash as its `entryId` (failure records get random IDs) and returns how many files it converted. It's marked with PEP 702's `@deprecated`, from `warnings` on Python 3.13 and a small shim on 3.12, so type checkers flag calls without a runtime dependency on `typing_extensions`. Replaces the 2026-11-29 decision about `assign_ids()` and `previousEntryIds` | An old ID would find the refreshed reply, which isn't the one it recorded, so not finding anything is more honest. Converted IDs were already public in ledgers, and keeping them means old ledger rows and run files match directly |
 | 2026-11-30 | `ClaudeCli.usage()` reads the subscription's limits from a probe call's `rate_limit_event` (`stream-json`), and `record_usage()` writes it as a `subscription-usage` ledger row (#8, M8). Every window is kept by name; the other members come from a fixed list. Normal calls stay on `--output-format json`. A probe that gets no reading warns and returns `None` | Same pattern as `record_key_total`. The event is undocumented, so a fixed list keeps whatever a future CLI adds out of committed files (E4), and a missing reading never stops a run |
 | 2026-11-30 | The live probe test runs only with `LLMEMO_LIVE_PROBE=1` | A probe can't be recorded and replayed, so it would spend and add a ledger row on every local test run |
+| 2026-11-30 | The public API is listed in a generated, committed `python/llmemo-api.pyi`, and a test fails when it's out of date. It's in stub syntax for highlighting, outside mypy's files and excluded from ruff | API changes show in review diffs. A `.txt` would need editor settings to highlight, and a real stub next to the package would be read by type checkers |
 
 ## Open questions
 
