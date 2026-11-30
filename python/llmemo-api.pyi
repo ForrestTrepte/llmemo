@@ -18,21 +18,14 @@ class BackendError(LlmemoError):
 
 class Cache:
     """A record-and-replay cache for LLM calls."""
-    store: Store
-    mode: Mode
-    failures: Failures
     spend_limit: SpendLimit | None
     tags: dict[str, str]
     recorded_by: str
     code_version: str | None
-    before_record: Callable[[CallInfo], None] | None
-    after_record: Callable[[Result], None] | None
-    on_entry_used: Callable[[Result], None] | None
-    ledger: Ledger | None
-    max_entry_bytes: int
-    max_blob_bytes: int
     stats: Stats
     def __init__(self, store: str | os.PathLike[str] | Store, *, mode: Mode, failures: Failures = 'discard', spend_limit: float | SpendLimit | None = None, tags: Mapping[str, str] | None = None, recorded_by: str | None = None, code_version: str | None = None, before_record: Callable[[CallInfo], None] | None = None, after_record: Callable[[Result], None] | None = None, on_entry_used: Callable[[Result], None] | None = None, ledger: Ledger | None = None, log_calls: bool | LogCalls | Callable[[str], None] = False, max_entry_bytes: int = 1048576, max_blob_bytes: int = 16777216) -> None: ...
+    @property
+    def mode(self) -> Mode: ...
     def call(self, request: object, fn: Callable[[Any], object], *, label: str | None = None, variant: str | None = None, attempt: int = 0, tags: Mapping[str, str] | None = None, extra: Mapping[str, Any] | None = None, refresh: bool = False) -> Result:
         """Return the cached reply for this key, or call `fn(request)` and record it (A2)."""
     async def acall(self, request: object, fn: Callable[[Any], Awaitable[object]], *, label: str | None = None, variant: str | None = None, attempt: int = 0, tags: Mapping[str, str] | None = None, extra: Mapping[str, Any] | None = None, refresh: bool = False) -> Result:
@@ -141,9 +134,6 @@ Failures = Literal['discard', 'save', 'replay']
 class FileStore:
     """A cache in a folder, laid out as in spec §7: `<root>/<3 hex>/<hash>.<ext>`."""
     root: Path
-    lock_refresh_s: float
-    lock_stale_s: float
-    poll_s: float
     def __init__(self, root: str | os.PathLike[str], *, lock_refresh_s: float = 10.0, lock_stale_s: float = 60.0, poll_s: float = 0.2, memory: bool = False) -> None: ...
     def open(self, create: bool) -> None: ...
     def read_entry(self, ref: EntryRef, limit: int) -> bytes | None: ...
@@ -280,7 +270,6 @@ class SpendLimit:
     """
     usd: float
     spent_usd: float
-    warned_unknown_cost: bool
     def __init__(self, usd: float) -> None: ...
     def check(self) -> None: ...
     def charge(self, cost_usd: float | None) -> bool:

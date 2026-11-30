@@ -293,21 +293,23 @@ class Cache:
             raise ValueError(f"mode must be 'record' or 'replay', not {mode!r}")
         if failures not in ("discard", "save", "replay"):
             raise ValueError(f"failures must be 'discard', 'save', or 'replay', not {failures!r}")
-        self.store: Store = store if not isinstance(store, (str, os.PathLike)) else FileStore(store)
-        self.mode: Mode = mode
-        self.failures: Failures = failures
+        self._store: Store = (
+            store if not isinstance(store, (str, os.PathLike)) else FileStore(store)
+        )
+        self._mode: Mode = mode
+        self._failures: Failures = failures
         self.spend_limit: SpendLimit | None = (
             SpendLimit(spend_limit) if isinstance(spend_limit, (int, float)) else spend_limit
         )
         self.tags: dict[str, str] = dict(tags or {})
         self.recorded_by: str = recorded_by if recorded_by is not None else default_recorded_by()
         self.code_version = code_version
-        self.before_record = before_record
-        self.after_record = after_record
-        self.on_entry_used = on_entry_used
-        self.ledger = ledger
-        self.max_entry_bytes = max_entry_bytes
-        self.max_blob_bytes = max_blob_bytes
+        self._before_record = before_record
+        self._after_record = after_record
+        self._on_entry_used = on_entry_used
+        self._ledger = ledger
+        self._max_entry_bytes = max_entry_bytes
+        self._max_blob_bytes = max_blob_bytes
         self.stats = Stats()
         if log_calls is True or log_calls in ("all", "misses"):
             self._log: Callable[[str], None] | None = lambda line: print(line, file=sys.stderr)
@@ -323,9 +325,15 @@ class Cache:
         self._warned_refresh = False
 
     def __repr__(self) -> str:
-        return f"Cache({self.store!r}, mode={self.mode!r})"
+        return f"Cache({self._store!r}, mode={self._mode!r})"
 
     # Public API -------------------------------------------------------------------------
+
+    @property
+    def mode(self) -> Mode:
+        """The mode this cache runs in: `LLMEMO_MODE` if it's set (M5), else the `mode`
+        argument."""
+        return self._mode
 
     def call(
         self,
@@ -360,7 +368,7 @@ class Cache:
                 waiting.result()  # another thread is recording it; look again when it's done
                 continue
             try:
-                while not self.store.try_lock(h):
+                while not self._store.try_lock(h):
                     if not fresh and (hit := self._hit(info, key, h)) is not None:
                         return hit
                     time.sleep(self._poll_s())
@@ -376,7 +384,7 @@ class Cache:
                         raise
                     return self._finish(info, key, h, out, started, replace=fresh)
                 finally:
-                    self.store.unlock(h)
+                    self._store.unlock(h)
             finally:
                 self._release(h)
 
@@ -404,7 +412,7 @@ class Cache:
                 await asyncio.wrap_future(waiting)
                 continue
             try:
-                while not self.store.try_lock(h):
+                while not self._store.try_lock(h):
                     if not fresh and (hit := self._hit(info, key, h)) is not None:
                         return hit
                     await asyncio.sleep(self._poll_s())
@@ -420,7 +428,7 @@ class Cache:
                         raise
                     return self._finish(info, key, h, out, started, replace=fresh)
                 finally:
-                    self.store.unlock(h)
+                    self._store.unlock(h)
             finally:
                 self._release(h)
 
@@ -436,7 +444,7 @@ class Cache:
         or changing the stats (A9)."""
         env = make_key(request, attempt=attempt, label=label, variant=variant)
         self._open()
-        return self.store.entry_exists(EntryRef(key_hash_of(env)))
+        return self._store.entry_exists(EntryRef(key_hash_of(env)))
 
     def entries(self, *, failures: bool = False) -> Iterator[Entry]:
         """Every entry in the cache, lazily (#5). With `failures=True`, failure records
@@ -447,14 +455,14 @@ class Cache:
         `verify()` finds it. The stats and hooks aren't affected.
         """
         self._open()
-        for ref in self.store.entry_refs(failures):
+        for ref in self._store.entry_refs(failures):
             try:
-                data = self.store.read_entry(ref, self.max_entry_bytes)
+                data = self._store.read_entry(ref, self._max_entry_bytes)
                 if data is None:
                     continue  # removed meanwhile
                 stored = parse_entry(data)
             except FormatError as e:
-                e.add_note(f"llmemo: a damaged entry file in {self.store!r}; {_VERIFY}")
+                e.add_note(f"llmemo: a damaged entry file in {self._store!r}; {_VERIFY}")
                 raise
             yield Entry(ref, stored, self._load_blob)
 
@@ -470,11 +478,11 @@ class Cache:
         The paths are hashes, so this is the one place llmemo shows them (K11). Use the
         result to fix the cache, and don't publish it for a private cache.
         """
-        self.store.open(create=False)  # verify never creates a cache
+        self._store.open(create=False)  # verify never creates a cache
         problems: list[Problem] = []
 
         # Text and vector files, each checked once.
-        present = set(self.store.blob_names())
+        present = set(self._store.blob_names())
         good: set[str] = set()
         for name in sorted(present):
             try:
@@ -486,9 +494,9 @@ class Cache:
 
         # Entries and failure records. A text used by many keys is read once.
         load = lru_cache(maxsize=256)(self._load_blob)
-        for ref in self.store.entry_refs(failures=True):
+        for ref in self._store.entry_refs(failures=True):
             try:
-                data = self.store.read_entry(ref, self.max_entry_bytes)
+                data = self._store.read_entry(ref, self._max_entry_bytes)
                 if data is None:
                     continue  # removed meanwhile
                 stored = parse_entry(data)
@@ -518,8 +526,8 @@ class Cache:
                 name = entry_file_name(hex_, ref.failure_id)
                 problems.append(_problem(in_prefix_folder(name), e))
 
-        if isinstance(self.store, FileStore):
-            problems += [Problem(*p) for p in self.store._unlisted_files()]
+        if isinstance(self._store, FileStore):
+            problems += [Problem(*p) for p in self._store._unlisted_files()]
         return sorted(problems, key=lambda p: (p.path, p.code))
 
     def find(self, entry_id: str) -> Entry | None:
@@ -556,18 +564,18 @@ class Cache:
             return
         with self._mutex:
             if not self._opened:
-                self.store.open(create=self.mode == "record")
+                self._store.open(create=self._mode == "record")
                 self._opened = True
 
     def _poll_s(self) -> float:
-        return getattr(self.store, "poll_s", 0.05)
+        return getattr(self._store, "poll_s", 0.05)
 
     def _wants_refresh(self, h: KeyHash, refresh: bool) -> bool:
         """M3: replace this entry, unless this Cache already did, or it's in replay mode."""
         if not refresh:
             return False
         with self._mutex:
-            if self.mode != "record":
+            if self._mode != "record":
                 if not self._warned_refresh:
                     self._warned_refresh = True
                     log.warning("llmemo: refresh is ignored in replay mode")
@@ -588,7 +596,7 @@ class Cache:
             self._inflight.pop(h).set_result(None)
 
     def _load_blob(self, name: str) -> bytes:
-        data = self.store.read_blob(name, self.max_blob_bytes)
+        data = self._store.read_blob(name, self._max_blob_bytes)
         if data is None:
             raise FormatError("blob-missing", "a text or vector file it refers to is missing")
         if sha256_hex(data) != name.split(".", 1)[0]:
@@ -597,12 +605,12 @@ class Cache:
 
     def _hit(self, info: CallInfo, key: dict[str, Any], h: KeyHash) -> Result | None:
         """Look the key up (spec §8). None on a miss; raises CacheMiss in replay mode."""
-        data = self.store.read_entry(EntryRef(h), self.max_entry_bytes)
+        data = self._store.read_entry(EntryRef(h), self._max_entry_bytes)
         if data is None:
-            if self.mode == "replay":
+            if self._mode == "replay":
                 missing = None
-                if isinstance(self.store, FileStore) and not self.store.root.exists():
-                    missing = str(self.store.root)  # spec §7.1: nothing recorded yet
+                if isinstance(self._store, FileStore) and not self._store.root.exists():
+                    missing = str(self._store.root)  # spec §7.1: nothing recorded yet
                 raise CacheMiss(info.label, info.variant, info.attempt, missing_folder=missing)
             return None
         try:
@@ -610,7 +618,7 @@ class Cache:
             check_key_matches(stored, key, self._load_blob)
             content = logical_content(stored, self._load_blob)
         except FormatError as e:
-            e.add_note(f"llmemo: the entry for {_describe(info)} in {self.store!r}; {_VERIFY}")
+            e.add_note(f"llmemo: the entry for {_describe(info)} in {self._store!r}; {_VERIFY}")
             raise
         if stored.content_name == "error":
             result = Result(None, True, stored.entry_id, stored.meta, info, content)
@@ -619,8 +627,8 @@ class Cache:
         self.stats.add(info.label, stored.meta, cached=True)
         if self._log_hits:
             self._log_line("hit", result)
-        if self.on_entry_used:
-            self.on_entry_used(result)
+        if self._on_entry_used:
+            self._on_entry_used(result)
         if result.error is not None:
             raise ReplayedError(stored.entry_id, result.error)
         return result
@@ -628,8 +636,8 @@ class Cache:
     def _before_call(self, info: CallInfo) -> float:
         if self.spend_limit is not None:
             self.spend_limit.check()
-        if self.before_record:
-            self.before_record(info)
+        if self._before_record:
+            self._before_record(info)
         return time.monotonic()
 
     def _meta(self, info: CallInfo, started: float, reply: Reply | None) -> dict[str, Any]:
@@ -660,12 +668,12 @@ class Cache:
     def _write(self, built: Built, replace: bool) -> bool:
         """Write the blobs, then the entry (spec §7.2). False if another writer won."""
         for name, data in built.blobs.items():
-            self.store.write_blob(name, data)
+            self._store.write_blob(name, data)
         ref = EntryRef(built.key_hash)
         if replace:
-            self.store.replace_entry(ref, built.data)
+            self._store.replace_entry(ref, built.data)
             return True
-        return self.store.publish_entry(ref, built.data)
+        return self._store.publish_entry(ref, built.data)
 
     def _finish(
         self,
@@ -679,8 +687,12 @@ class Cache:
         reply = out if isinstance(out, Reply) else Reply(out)
         meta = self._meta(info, started, reply)
         limit = self.spend_limit
-        if limit is not None and not limit.charge(reply.cost_usd) and not limit.warned_unknown_cost:
-            limit.warned_unknown_cost = True
+        if (
+            limit is not None
+            and not limit.charge(reply.cost_usd)
+            and not limit._warned_unknown_cost
+        ):
+            limit._warned_unknown_cost = True
             log.warning("llmemo: a backend reported no cost, so the spending limit can't count it")
         entry_id = new_entry_id()  # spec §5.5
         winner: Stored | None = None
@@ -699,7 +711,7 @@ class Cache:
             if not self._write(built, replace):
                 # Another writer recorded it first (S5). The ledger row names its entry.
                 duplicate = True
-                data = self.store.read_entry(EntryRef(h), self.max_entry_bytes)
+                data = self._store.read_entry(EntryRef(h), self._max_entry_bytes)
                 winner = parse_entry(data or b"")
                 check_key_matches(winner, key, self._load_blob)
                 entry_id = winner.entry_id
@@ -726,19 +738,19 @@ class Cache:
         result = Result(content, False, stored.entry_id, stored.meta, info)
         self.stats.add(info.label, meta, cached=False)
         self._log_line("recorded", result)
-        if self.after_record:
-            self.after_record(result)
-        if self.on_entry_used:
-            self.on_entry_used(result)
+        if self._after_record:
+            self._after_record(result)
+        if self._on_entry_used:
+            self._on_entry_used(result)
         return result
 
     def _ledger_row(
         self, info: CallInfo, meta: dict[str, Any], entry_id: str, duplicate: bool
     ) -> None:
         cost = meta.get("costUsd")
-        if self.ledger is None or not isinstance(cost, (int, float)):
+        if self._ledger is None or not isinstance(cost, (int, float)):
             return
-        self.ledger.record_call(
+        self._ledger.record_call(
             entry_id=entry_id,
             attempt=info.attempt,
             cost_usd=cost,
@@ -762,7 +774,7 @@ class Cache:
         replace: bool,
     ) -> None:
         """E5: no reply arrived. Save it only if asked to."""
-        if self.failures == "discard" or error.kind == "usage-limit":
+        if self._failures == "discard" or error.kind == "usage-limit":
             # A usage limit is about the account, not the request (spec §5.3). With
             # nothing saved there's no entry ID, and the key hash is never logged (K11).
             self._log_line_info("failed", info, error.kind, None)
@@ -774,10 +786,10 @@ class Cache:
             error=error.to_json(),
         )
         self._log_line_info("failed", info, error.kind, built.entry_id)
-        if self.failures == "save":
+        if self._failures == "save":
             for name, data in built.blobs.items():
-                self.store.write_blob(name, data)
-            self.store.publish_entry(EntryRef(h, _failure_id()), built.data)
+                self._store.write_blob(name, data)
+            self._store.publish_entry(EntryRef(h, _failure_id()), built.data)
         elif not self._write(built, replace):
             log.warning(
                 "llmemo: an entry for %s already exists, so the error entry wasn't written",

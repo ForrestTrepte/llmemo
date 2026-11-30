@@ -546,6 +546,7 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-30 | The public API is listed in a generated, committed `python/llmemo-api.pyi`, and a test fails when it's out of date. It's in stub syntax for highlighting, outside mypy's files and excluded from ruff | API changes show in review diffs. A `.txt` would need editor settings to highlight, and a real stub next to the package would be read by type checkers |
 | 2026-11-30 | Every `Store` is implemented in llmemo (`FileStore`, `MemoryStore`). `Store` is exported only to type the `Cache` argument, and its methods take private types (`EntryRef`, `KeyHash`) that may change in any release. Revisit this if a user needs a custom store that doesn't belong in llmemo | Keeping key hashes inside the store (K11) is easier to check when every store is llmemo's own code, and no user has needed another store |
 | 2026-11-30 | `Mode`, `Failures`, and `LogCalls` (the `Literal` aliases for `Cache`'s options) are exported | Strict callers can annotate a variable they pass to `Cache(...)` |
+| 2026-11-30 | Constructor options that llmemo only reads internally are private: `Cache`'s store, failures, hooks, ledger, and size limits, `FileStore`'s lock and poll timings, and `SpendLimit`'s warned flag. `Cache.mode` is a read-only property | Changing them after construction isn't supported. `mode` stays readable because `LLMEMO_MODE` can override the code, so it's the only way to learn the actual mode |
 
 ## Open questions
 
@@ -560,7 +561,9 @@ None right now.
    1. Release 0.3.0 (see Releasing), and tell ConceptExpansion what changes for it: run
       `convert_format_1` once on each cache, `Cache.entry_id()` is gone, `refresh` is a per-call
       flag, `CacheMiss` no longer has `entry_id`, `Cache.entries()`, `find()`,
-      `verify()`, and `ClaudeCli.record_usage()` exist, and K1 (`[CE 1]`), M2
+      `verify()`, and `ClaudeCli.record_usage()` exist, `Mode`, `Failures`, and `LogCalls` are
+      exported, `Cache` options such as `store` and `ledger` are no longer attributes
+      (`Cache.mode` is read-only), and K1 (`[CE 1]`), M2
       (`[CE 16]`), and M3 (`[CE 17]`) are reworded.
 1. **Tell ConceptExpansion** what 0.2.0 changes for it. Don't edit that repo unless the
    owner asks:

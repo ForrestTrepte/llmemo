@@ -156,7 +156,7 @@ class SpendLimit:
             raise ValueError("the spending limit must be a non-negative number of US dollars")
         self.usd = usd
         self.spent_usd = 0.0
-        self.warned_unknown_cost = False
+        self._warned_unknown_cost = False
         self._mutex = threading.Lock()
 
     def check(self) -> None:

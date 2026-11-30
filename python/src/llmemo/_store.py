@@ -204,9 +204,9 @@ class FileStore:
         if lock_stale_s < 3 * lock_refresh_s:
             raise ValueError("lock_stale_s must be several times lock_refresh_s (spec §7.3)")
         self.root = Path(root)
-        self.lock_refresh_s = lock_refresh_s
-        self.lock_stale_s = lock_stale_s
-        self.poll_s = poll_s
+        self._lock_refresh_s = lock_refresh_s
+        self._lock_stale_s = lock_stale_s
+        self._poll_s = poll_s
         self._memory: dict[str, bytes] | None = {} if memory else None
         self._held: dict[KeyHash, str] = {}  # -> the token in our lock file
         self._mutex = threading.Lock()
@@ -396,7 +396,7 @@ class FileStore:
     def _take_over(self, path: Path) -> bool:
         """Remove an abandoned lock. True if this process removed it."""
         try:
-            if time.time() - path.stat().st_mtime <= self.lock_stale_s:
+            if time.time() - path.stat().st_mtime <= self._lock_stale_s:
                 return False
         except FileNotFoundError:
             return True  # released meanwhile, so try again
@@ -406,7 +406,7 @@ class FileStore:
         except FileNotFoundError:
             return True
         try:
-            if time.time() - tmp.stat().st_mtime <= self.lock_stale_s:
+            if time.time() - tmp.stat().st_mtime <= self._lock_stale_s:
                 # Another process took the lock over between our check and our rename.
                 # Put its fresh lock back; if that fails, it was replaced again anyway.
                 with contextlib.suppress(OSError):
@@ -448,7 +448,7 @@ class FileStore:
         """Touch every held lock every lock_refresh_s, while backend calls run (§7.3)."""
         with self._mutex:
             while self._held:
-                self._wake.wait(self.lock_refresh_s)
+                self._wake.wait(self._lock_refresh_s)
                 for key_hash in self._held:
                     hex_ = key_hash.reveal_key_hash()  # key-hash-ok: lock files are named by it
                     # Any OSError's message would hold the lock's path, and an uncaught
@@ -497,7 +497,7 @@ class FileStore:
         for path in self.root.glob("[0-9a-f][0-9a-f][0-9a-f]/*"):
             if path.suffix not in (".tmp", ".lock"):
                 continue
-            limit = older_than_s if path.suffix == ".tmp" else self.lock_stale_s
+            limit = older_than_s if path.suffix == ".tmp" else self._lock_stale_s
             with contextlib.suppress(FileNotFoundError):
                 if now - path.stat().st_mtime > limit:
                     path.unlink()

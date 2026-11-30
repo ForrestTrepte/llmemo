@@ -70,10 +70,10 @@ def convert_format_1(cache: Cache | str | os.PathLike[str]) -> int:
     if not isinstance(cache, Cache):
         cache = Cache(cache, mode="replay")
     cache._open()
-    store = cache.store
+    store = cache._store
     converted = 0
     for ref in list(store.entry_refs(failures=True)):
-        data = store.read_entry(ref, cache.max_entry_bytes)
+        data = store.read_entry(ref, cache._max_entry_bytes)
         if data is None:
             continue
         peek = parse_json(data)
