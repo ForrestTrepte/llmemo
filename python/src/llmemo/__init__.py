@@ -36,11 +36,11 @@ from ._errors import (
     UsageLimitReached,
 )
 from ._ledger import Ledger, LedgerFile, Spending, read_ledgers, summarize_spending
+from ._limits import UsageRate, Within, subscription_rates
 from ._openrouter import OpenRouter
 from ._stats import SpendLimit, Stats, Totals
 from ._store import FileStore, MemoryStore, Store
 from ._stored import Vector
-from ._usage import UsageRate, Within, subscription_rates
 
 __all__ = [
     "BackendError",
