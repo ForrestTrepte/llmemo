@@ -1,12 +1,15 @@
 [project]
 name = "llmemo"
-version = "0.3.0"
+version = "0.4.0"
 description = "A record-and-replay cache for LLM calls, stored as plain files committed to git."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.12"  # A6
 dependencies = []  # A6: few dependencies. Add one only with a reason.
+
+[project.scripts]
+llmemo = "llmemo._cli:main"
 
 [project.urls]
 Repository = "https://github.com/ForrestTrepte/llmemo"

@@ -12,6 +12,9 @@ into a checked-in file.
 
 ## Starting a session
 
+- Run `git fetch` and bring local `main` up to date with `origin/main` before reading the
+  docs or branching. Pull requests are merged on GitHub, so a local `main` can be behind
+  without any other session running, and work based on it may repeat a merged change.
 - Read the README's **Decisions**, **Open questions**, and **Next steps** first. Don't
   reopen a recorded decision unless the user asks to. If you think one is wrong, say so
   and ask.

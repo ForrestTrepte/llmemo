@@ -2,12 +2,12 @@
 
 A record-and-replay cache for LLM calls, stored as plain files that are committed to git.
 
-**Status (2026-11-30): version 0.3.0 of the Python package is released** to the
+**Status (2026-12-02): version 0.4.0 of the Python package is released** to the
 [format spec](spec/README.md): keys and hashing, the stored form, file and memory stores,
 `call()`/`acall()`, record and replay modes, refresh, failures, stats, hooks, locking, the
 spending limit and spending ledger, random entry IDs (K11), listing, finding, and verifying
-entries, subscription usage readings (M8), and the built-in Claude CLI and OpenRouter
-backends (A10). It passes every shared test vector. Pruning (T3), the cost report (T4), and
+entries, subscription usage readings (M8) and the rates computed from them
+(`llmemo limits`), and the built-in Claude CLI and OpenRouter backends (A10). It passes every shared test vector. Pruning (T3), the cost report (T4), and
 verify's secret scan (T5) aren't written yet. This README holds the project's goals and requirements. The first implementation will be a Python package, and its first
 user is [ConceptExpansion](https://github.com/ForrestTrepte/ConceptExpansion). A TypeScript
 package that reads and writes the same cache format may follow, in this same repository.
@@ -17,7 +17,7 @@ package that reads and writes the same cache format may follow, in this same rep
 Install the Python package from this repository. There's no PyPI release.
 
 ```
-uv add "llmemo @ git+https://github.com/ForrestTrepte/llmemo@v0.3.0#subdirectory=python"
+uv add "llmemo @ git+https://github.com/ForrestTrepte/llmemo@v0.4.0#subdirectory=python"
 ```
 
 Your `uv.lock` pins the exact commit. Change the tag in that command to upgrade. The package's
@@ -74,6 +74,13 @@ Things to know:
   the ledger (M8). A probe costs about $0.0002 API-equivalent and a few seconds, and
   covers the whole account, so skip it when a run only replays. To count the probes
   against the run's spending limit, pass `spend_limit=cache.spend_limit`.
+- **Turn readings into a rate.** `subscription_rates(read_ledgers())` pairs each run's
+  readings, divides each window's change by the cost of the subscription calls in between,
+  and gives `percent_per_usd` (e.g. 3.4% of the 5-hour window per $1), `usd_per_window`,
+  bounds from the readings' rounding, and `left_usd()`. `llmemo limits` prints the same as
+  a table, with about how much is left now (`--json` for a script). Measure on runs of a
+  few dollars, with nothing else using the account at the time: a reading covers the whole
+  account.
 - **Re-record a call** with `refresh=True` on that call. It's replaced once per `Cache`,
   and later calls in the run hit the new entry.
 - **If the cache is damaged**, errors don't name the file, since file names are hashes of
@@ -554,6 +561,9 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-30 | `SpendLimit.check()` and `charge()`, `Stats.add()`, `Totals.add()`, and `Ledger.record_call()` are private. `ClaudeCli.usage()` and `record_usage()` take `spend_limit=` (a `SpendLimit`, such as a cache's `spend_limit`), which they check before probing and charge with the probe's cost | Only llmemo calls them, and a caller who charged a cached call would count it twice. The probe was the one paid call outside a `Cache` that needed the limit. If callers need to charge their own uncached calls, `check()`/`charge()` can be made public again without breaking anyone |
 | 2026-11-30 | Version 0.3.0, tagged `v0.3.0` | It changes the entry format (`entryFormat` 2), removes `Cache.entry_id()` and the `refresh` predicate, and adds entry listing, `verify()`, usage readings, and a reviewed public API |
 | 2026-11-30 | `convert_format_1()` is removed, ahead of 0.4.0 as planned. A format 1 entry is still refused (`unsupported-format`), and the error says to convert it with llmemo 0.3 | ConceptExpansion, the only cache in format 1, has converted. The spec still describes converted entries (§5.5), since they stay in caches |
+| 2026-12-02 | `subscription_rates()` (#11) pairs readings within a run by default, counts every `billing: subscription` call row between them (whichever run wrote it, not the probe's cost), and skips a window that reset (its `resetsAt` changed or its utilization fell) or was full. `percent_per_usd` is a ratio of sums (the spans' rates averaged by cost), kept within `percent_per_usd_min`..`_max`, the overlap of each span's ±1-point interval; no overlap is `consistent=False`. Pairs with no calls whose window rose by more than a point are counted as `unexplained` | Between runs, interactive use moves the windows too (4 points in 19 minutes in ConceptExpansion's ledger). The issue's ±1 point per span widened with every small run and went negative for the weekly window, while the overlap is a strict bound that narrows with data, and an empty one flags a limit change or unrecorded use |
+| 2026-12-02 | The package installs an `llmemo` command (also `python -m llmemo`), and its first subcommand is `llmemo limits` (#11), not `usage`. It takes several ledger folders, and prints a table or `--json` | ConceptExpansion wants the rate and what's left at a glance. "Usage" already means token counts and the probe, and a later `llmemo spending` can report API and subscription spending without overlapping. Several folders, since one account's calls can be recorded in several repos. This starts T7 |
+| 2026-12-02 | Version 0.4.0, tagged `v0.4.0` | It adds `subscription_rates()` and the `llmemo` command, and removes `convert_format_1()` |
 
 ## Open questions
 
@@ -561,14 +571,24 @@ None right now.
 
 ## Next steps
 
-ConceptExpansion runs on 0.3.0. What's left is the maintenance tools, roughly in this
-order:
+0.4.0 adds `subscription_rates()` and `llmemo limits` (#11). ConceptExpansion runs on 0.3.0;
+when it upgrades, its docs' mention of a future `llmemo usage` command becomes `llmemo
+limits`. Next are the maintenance tools, roughly in this order:
 
-1. **Spending report** from the ledgers. `summarize_spending` exists. Compare it with the
-   latest `key-total` row, which `OpenRouter.record_key_total` writes, to show spending
-   the call rows don't see.
+1. **Spending report** from the ledgers, as `llmemo spending`. `summarize_spending`
+   exists. Compare it with the latest `key-total` row, which `OpenRouter.record_key_total`
+   writes, to show spending the call rows don't see.
 2. **Prune** (T3): remove entries and stored text that aren't in a set of entry IDs
    collected by `on_entry_used` during a full, passing run.
 3. **Cost and latency report** (T4), from `Stats`.
 4. **Secret scan** in `Cache.verify()` (T5): report any known secret value found in the
    cache.
+
+Possible follow-ups to #11, if the rates prove useful:
+
+- Warn when one process writes subscription rows to two different ledger roots, which
+  splits a run's readings from its calls.
+- Say when the rate changed, from the spans' intervals over time, rather than only that
+  they're inconsistent.
+- Keep the part of a span after a window reset (from about `resetsAt` minus the window's
+  length), instead of skipping the whole span.

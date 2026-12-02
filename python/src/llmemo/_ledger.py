@@ -159,8 +159,17 @@ class Ledger:
     `llm-spend/` at the top of the current git repository. `branch` defaults to git's
     current branch (`no-branch` if HEAD is detached), and `developer` to `LLMEMO_DEVELOPER`,
     else git's `user.name`, else `GITHUB_USER`, else `unknown`; never an email address. `session` defaults to
-    Claude Code's `CLAUDE_CODE_SESSION_ID`. `run` identifies this run's rows, and defaults
-    to a new ID.
+    Claude Code's `CLAUDE_CODE_SESSION_ID`.
+
+    **Runs.** Every `Ledger` gets a run ID when it's created: a new random one (a timestamp
+    plus random hex), unless you pass `run=`. Every row it writes carries that ID in its
+    `run` member, including the usage readings from `claude.record_usage(ledger, ...)`. So
+    a run is everything written through one `Ledger`, which in practice is one run of a
+    program. That's what lets a report group a program run's spending, and pair the
+    readings it took at its start and end to see how much of each limit it used
+    (`subscription_rates`). Create one `Ledger` per program run and use it for all of the
+    run's caches and readings, or if you use multiple `Ledger` instances pass the same
+    `run=` to each.
     """
 
     def __init__(
@@ -216,6 +225,8 @@ class Ledger:
 
     @property
     def run(self) -> str:
+        """The ID in every row this ledger writes. A run is every row written through one
+        `Ledger` (see the class docs)."""
         return self._run
 
     @property
