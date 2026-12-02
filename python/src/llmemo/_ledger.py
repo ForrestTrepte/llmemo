@@ -168,7 +168,8 @@ class Ledger:
     program. That's what lets a report group a program run's spending, and pair the
     readings it took at its start and end to see how much of each limit it used
     (`subscription_rates`). Create one `Ledger` per program run and use it for all of the
-    run's caches and readings, or if you use multiple `Ledger` instances pass the same `run=` to each.
+    run's caches and readings, or if you use multiple `Ledger` instances pass the same
+    `run=` to each.
     """
 
     def __init__(
