@@ -164,9 +164,10 @@ def subscription_rates(
     subscription calls (#11). Sorted by provider and window.
 
     Readings are paired with the next reading of the same run (`within="run"`, the
-    default), or with the next reading at all (`within="all"`). Between runs, a window also
-    moves with interactive use and anything else that writes no ledger rows, so pair
-    across runs only when nothing else used the account. A pair's cost is every
+    default), or with the next reading at all (`within="all"`). A run is the rows written
+    through one `Ledger` (see "Runs" in `Ledger`'s docstring). Between runs, a window also moves with
+    interactive use and anything else that writes no ledger rows, so pair across runs
+    only when nothing else used the account. A pair's cost is every
     `billing: subscription` call row between the two readings, whichever run wrote it.
 
     A window is skipped for a pair when the window reset in between (its `resetsAt`

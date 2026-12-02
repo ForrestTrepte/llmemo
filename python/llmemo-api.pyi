@@ -176,7 +176,10 @@ class Ledger:
     @property
     def session(self) -> str | None: ...
     @property
-    def run(self) -> str: ...
+    def run(self) -> str:
+        """The ID in every row this ledger writes. A run is every row written through one
+        `Ledger` (see the class docs).
+        """
     @property
     def path(self) -> Path:
         """The file rows are appended to: `<root>/<branch>/<developer>.jsonl`."""
