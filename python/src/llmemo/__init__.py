@@ -40,6 +40,7 @@ from ._openrouter import OpenRouter
 from ._stats import SpendLimit, Stats, Totals
 from ._store import FileStore, MemoryStore, Store
 from ._stored import Vector
+from ._usage import UsageRate, Within, subscription_rates
 
 __all__ = [
     "BackendError",
@@ -70,10 +71,13 @@ __all__ = [
     "Totals",
     "Usage",
     "UsageLimitReached",
+    "UsageRate",
     "UsageReading",
     "UsageWindow",
     "Vector",
+    "Within",
     "git_code_version",
     "read_ledgers",
+    "subscription_rates",
     "summarize_spending",
 ]

@@ -380,6 +380,39 @@ class UsageLimitReached(BackendError):
     def __init__(self, message: str, *, resets_at: datetime | None = None, limit_type: str | None = None, http_status: int | None = None, exit_code: int | None = None) -> None: ...
 
 @dataclass(frozen=True)
+class UsageRate:
+    """How much of one limit window a dollar of API-equivalent subscription calls uses,
+    and the latest reading of that window.
+    """
+    provider: str
+    window: str
+    percent_per_usd: float | None
+    percent_per_usd_min: float | None
+    percent_per_usd_max: float | None
+    consistent: bool
+    spans: int
+    cost_usd: float
+    change_percent: float
+    first_at: datetime | None
+    last_at: datetime | None
+    resets: int
+    full: int
+    unexplained: int
+    concurrent: int
+    utilization: float | None
+    resets_at: datetime | None
+    read_at: datetime | None
+    spent_since_usd: float
+    @property
+    def usd_per_window(self) -> float | None:
+        """A whole window in API-equivalent dollars."""
+    def left_usd(self, now: datetime | None = None) -> float | None:
+        """About how much more can be spent in the window at `now` (default: the current
+        time): what the latest reading had left, less the calls recorded since. A whole
+        window once `resets_at` has passed. None without a rate or a reading.
+        """
+
+@dataclass(frozen=True)
 class UsageReading:
     """How much of the subscription's usage limits the account had used, at `at` (#8)."""
     at: datetime
@@ -410,11 +443,18 @@ class Vector:
     def __init__(self, values: Iterable[float], dtype: Literal['f64', 'f32'] = 'f64') -> None: ...
     def to_bytes(self) -> bytes: ...
 
+Within = Literal['run', 'all']
+
 def git_code_version(cwd: str | os.PathLike[str] | None = None) -> str | None:
     """E2: the current commit's short hash, plus `-dirty` if there are uncommitted changes."""
 
 def read_ledgers(root: str | os.PathLike[str] | None = None) -> list[LedgerFile]:
     """Every ledger file under `root` (default: `llm-spend/` at the top of the git repo)."""
+
+def subscription_rates(ledgers: Iterable[LedgerFile], *, within: Within = 'run', provider: str | None = None, since: datetime | None = None) -> list[UsageRate]:
+    """Each limit window's usage per API-equivalent dollar, from the ledgers' readings and
+    subscription calls (#11). Sorted by provider and window.
+    """
 
 def summarize_spending(ledgers: Iterable[LedgerFile], by: Sequence[str] = ('branch', 'developer')) -> dict[tuple[Any, ...], Spending]:
     """Totals of call rows, grouped by any of `branch`, `developer`, and row members such

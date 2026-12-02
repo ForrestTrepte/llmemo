@@ -74,6 +74,11 @@ Things to know:
   the ledger (M8). A probe costs about $0.0002 API-equivalent and a few seconds, and
   covers the whole account, so skip it when a run only replays. To count the probes
   against the run's spending limit, pass `spend_limit=cache.spend_limit`.
+- **Turn readings into a rate.** `subscription_rates(read_ledgers())` pairs each run's
+  readings, divides each window's change by the cost of the subscription calls in between,
+  and gives `percent_per_usd` (e.g. 3.4% of the 5-hour window per $1), `usd_per_window`,
+  bounds from the readings' rounding, and `left_usd()`. Measure on runs of a few dollars,
+  with nothing else using the account at the time: a reading covers the whole account.
 - **Re-record a call** with `refresh=True` on that call. It's replaced once per `Cache`,
   and later calls in the run hit the new entry.
 - **If the cache is damaged**, errors don't name the file, since file names are hashes of
@@ -554,6 +559,7 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-11-30 | `SpendLimit.check()` and `charge()`, `Stats.add()`, `Totals.add()`, and `Ledger.record_call()` are private. `ClaudeCli.usage()` and `record_usage()` take `spend_limit=` (a `SpendLimit`, such as a cache's `spend_limit`), which they check before probing and charge with the probe's cost | Only llmemo calls them, and a caller who charged a cached call would count it twice. The probe was the one paid call outside a `Cache` that needed the limit. If callers need to charge their own uncached calls, `check()`/`charge()` can be made public again without breaking anyone |
 | 2026-11-30 | Version 0.3.0, tagged `v0.3.0` | It changes the entry format (`entryFormat` 2), removes `Cache.entry_id()` and the `refresh` predicate, and adds entry listing, `verify()`, usage readings, and a reviewed public API |
 | 2026-11-30 | `convert_format_1()` is removed, ahead of 0.4.0 as planned. A format 1 entry is still refused (`unsupported-format`), and the error says to convert it with llmemo 0.3 | ConceptExpansion, the only cache in format 1, has converted. The spec still describes converted entries (§5.5), since they stay in caches |
+| 2026-12-02 | `subscription_rates()` (#11) pairs readings within a run by default, counts every `billing: subscription` call row between them (whichever run wrote it, not the probe's cost), and skips a window that reset (its `resetsAt` changed or its utilization fell) or was full. `percent_per_usd` is a ratio of sums (the spans' rates averaged by cost), kept within `percent_per_usd_min`..`_max`, the overlap of each span's ±1-point interval; no overlap is `consistent=False`. Pairs with no calls whose window rose by more than a point are counted as `unexplained` | Between runs, interactive use moves the windows too (4 points in 19 minutes in ConceptExpansion's ledger). The issue's ±1 point per span widened with every small run and went negative for the weekly window, while the overlap is a strict bound that narrows with data, and an empty one flags a limit change or unrecorded use |
 
 ## Open questions
 
