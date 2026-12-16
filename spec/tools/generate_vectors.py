@@ -13,6 +13,8 @@ Output is deterministic: running this twice gives identical files.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import shutil
 import sys
@@ -44,7 +46,19 @@ def key_input(env: dict[str, Any]) -> dict[str, Any]:
 
 
 def env_from(inp: dict[str, Any]) -> dict[str, Any]:
-    return ref.make_key(inp["request"], inp["attempt"], inp.get("label"), inp.get("variant"))
+    request = mark_hash_only(inp["request"])
+    return ref.make_key(request, inp["attempt"], inp.get("label"), inp.get("variant"))
+
+
+def mark_hash_only(v: object) -> object:
+    """Turn the case-file notation {"$test.hashOnly": value} into ref.HashOnly."""
+    if isinstance(v, dict):
+        if set(v) == {"$test.hashOnly"}:
+            return ref.HashOnly(mark_hash_only(v["$test.hashOnly"]))
+        return {k: mark_hash_only(item) for k, item in v.items()}
+    if isinstance(v, list):
+        return [mark_hash_only(item) for item in v]
+    return v
 
 
 def fixed_entry_id(name: str) -> str:
@@ -71,6 +85,26 @@ SYSTEM_PROMPT = (
     "Place icons on the board to suggest the prompt.\n"
     "Never write words or letters.\n"
 )
+
+# A picture as a data URL, over 512 bytes, so it would be a text file if it weren't
+# hash-only (§4.4).
+DATA_URL = "data:image/png;base64," + base64.b64encode(bytes(range(256)) * 2).decode()
+DOCUMENT = {"title": "Licensed text", "pages": ["Page one.", "Page two."]}
+DOCUMENT_SHA256 = hashlib.sha256(
+    b'{"pages":["Page one.","Page two."],"title":"Licensed text"}'
+).hexdigest()
+
+
+def image_embedding_request(url: object) -> dict[str, Any]:
+    return {
+        "backend": "openrouter",
+        "endpoint": "embeddings",
+        "body": {
+            "model": "google/gemini-embedding-2",
+            "input": [{"content": [{"type": "image_url", "image_url": {"url": url}}]}],
+        },
+    }
+
 
 KEY_CASES: list[tuple[str, str, dict[str, Any]]] = [
     (
@@ -241,6 +275,35 @@ KEY_CASES: list[tuple[str, str, dict[str, Any]]] = [
             },
         },
     ),
+    (
+        "hash-only-string",
+        'A hash-only value (§3.2). {"$test.hashOnly": value} in this file marks it; it\'s test '
+        'notation. The value is hashed as {"$llmemo.sha256": <SHA-256 of its canonical JSON>}, '
+        "here of a string, quotes included.",
+        {"attempt": 0, "request": image_embedding_request({"$test.hashOnly": DATA_URL})},
+    ),
+    (
+        "hash-only-object",
+        "A hash-only value may be any JSON value, here an object.",
+        {
+            "attempt": 0,
+            "label": "summary",
+            "request": {"document": {"$test.hashOnly": DOCUMENT}, "prompt": "Summarize."},
+        },
+    ),
+    (
+        "hash-only-same-as-reference",
+        "A request holding the reference object itself has the same key as hash-only-object "
+        "(§3.2): a hash-only value is identified by its reference.",
+        {
+            "attempt": 0,
+            "label": "summary",
+            "request": {
+                "document": {"$llmemo.sha256": DOCUMENT_SHA256},
+                "prompt": "Summarize.",
+            },
+        },
+    ),
 ]
 
 # Each is either "input" (an envelope-level problem, valid JSON) or "requestJson" (JSON
@@ -298,6 +361,14 @@ INVALID_KEY_CASES: list[dict[str, Any]] = [
     },
     {"name": "lone-low-surrogate", "requestJson": '["\\udc00"]', "error": "invalid-value"},
     {"name": "lone-surrogate-in-name", "requestJson": '{"\\ud83d": 1}', "error": "invalid-value"},
+    {
+        "name": "hash-only-inside-hash-only",
+        "input": {
+            "attempt": 0,
+            "request": {"$test.hashOnly": {"a": {"$test.hashOnly": 1}}},
+        },
+        "error": "invalid-value",
+    },
 ]
 
 
@@ -310,7 +381,7 @@ def gen_keys() -> None:
     cases = []
     for name, description, inp in KEY_CASES:
         env = env_from(inp)
-        canon = ref.canonical_bytes(env)
+        canon = ref.canonical_bytes(ref.hashed_form(env))
         cases.append(
             {
                 "name": name,
@@ -322,6 +393,7 @@ def gen_keys() -> None:
         )
     ids = {c["name"]: c["sha256"] for c in cases}
     assert ids["absent-field"] != ids["present-null"]
+    assert ids["hash-only-object"] == ids["hash-only-same-as-reference"]
     write_text(VECTORS / "keys.json", dump(cases))
 
     for case in INVALID_KEY_CASES:
@@ -544,6 +616,25 @@ ENTRY_CASES: list[dict[str, Any]] = [
         "meta": MIN_META,
     },
     {
+        "name": "hash-only",
+        "description": "A picture's embedding, with the picture kept by hash only (§3.2, §4.2). The key holds "
+        "a $llmemo.sha256 reference, no file is written for it, and the entry is entryFormat 3 (§9).",
+        "key": {
+            "attempt": 0,
+            "label": "icon-embedding",
+            "request": image_embedding_request({"$test.hashOnly": DATA_URL}),
+        },
+        "reply": {
+            "data": [
+                {
+                    "index": 0,
+                    "embedding": {"$test.vector": {"dtype": "f64", "values": [0.5, -0.25]}},
+                }
+            ]
+        },
+        "meta": MIN_META,
+    },
+    {
         "name": "error-entry",
         "description": "A failure saved at the entry's own path, to be replayed on purpose (§5.3). Reading it raises the error.",
         "key": {"attempt": 0, "label": "slow", "request": {"prompt": "Write a very long story."}},
@@ -598,6 +689,8 @@ def gen_entries() -> None:
         env = env_from(case["key"])
         write_case(cache, case)
 
+        if ref.has_hash_only(env):  # no file holds the value (#14)
+            assert not any(DATA_URL.encode() in data for data in tree_files(cache).values())
         result = ref.read_entry(cache, env)
         record = dict(case)
         record["entryId"] = fixed_entry_id(case["name"])
@@ -868,8 +961,39 @@ def gen_read_errors() -> None:
         edit(entry)
         c.put_entry(stored_json(entry, content) if content in entry else entry)
 
-    c = case("entry-format-3", "An entryFormat this reader doesn't know.", "unsupported-format")
-    edited(c, lambda e: e.update(entryFormat=3))
+    c = case("entry-format-4", "An entryFormat this reader doesn't know.", "unsupported-format")
+    edited(c, lambda e: e.update(entryFormat=4))
+    done(c)
+
+    hash_only_key = {"attempt": 0, "request": image_embedding_request({"$test.hashOnly": DATA_URL})}
+    c = case(
+        "hash-only-in-entry-format-2",
+        "A hash-only reference may appear only in an entryFormat 3 entry (§9).",
+        "schema",
+        hash_only_key,
+    )
+    edited(c, lambda e: e.update(entryFormat=2))
+    done(c)
+
+    c = case(
+        "hash-only-in-reply",
+        "A hash-only reference may appear only in the key (§4.2).",
+        "schema",
+    )
+    edited(c, lambda e: e.update(reply={"$llmemo.sha256": "0" * 64}))
+    done(c)
+
+    c = case(
+        "hash-only-other-value",
+        "The entry at the key's path was recorded for a different hash-only value (K10).",
+        "key-mismatch",
+        hash_only_key,
+    )
+    entry = c.good_entry()
+    entry["key"]["request"]["body"]["input"][0]["content"][0]["image_url"]["url"] = {
+        "$llmemo.sha256": "0" * 64
+    }
+    c.put_entry(entry)
     done(c)
 
     c = case(

@@ -30,6 +30,7 @@ from ._errors import (
     BackendError,
     CacheMiss,
     FormatError,
+    InsufficientCredit,
     LlmemoError,
     ReplayedError,
     SpendLimitExceeded,
@@ -40,7 +41,7 @@ from ._limits import UsageRate, Within, subscription_rates
 from ._openrouter import OpenRouter
 from ._stats import SpendLimit, Stats, Totals
 from ._store import FileStore, MemoryStore, Store
-from ._stored import Vector
+from ._stored import HashOnly, Vector
 
 __all__ = [
     "BackendError",
@@ -52,6 +53,8 @@ __all__ = [
     "Failures",
     "FileStore",
     "FormatError",
+    "HashOnly",
+    "InsufficientCredit",
     "Ledger",
     "LedgerFile",
     "LlmemoError",

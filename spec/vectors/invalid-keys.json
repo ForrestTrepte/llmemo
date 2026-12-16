@@ -120,5 +120,19 @@
     "name": "lone-surrogate-in-name",
     "requestJson": "{\"\\ud83d\": 1}",
     "error": "invalid-value"
+  },
+  {
+    "name": "hash-only-inside-hash-only",
+    "input": {
+      "attempt": 0,
+      "request": {
+        "$test.hashOnly": {
+          "a": {
+            "$test.hashOnly": 1
+          }
+        }
+      }
+    },
+    "error": "invalid-value"
   }
 ]

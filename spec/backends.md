@@ -37,6 +37,10 @@ Arrays of strings let long parts that many calls share (e.g. reference documents
 stored once as text files (format.md §4, README S4). Each part is a separate string, so
 each one is stored separately.
 
+`system`, `prompt`, or any part of either may be a hash-only string (format.md §3.2), e.g.
+a licensed document. The key then holds only its hash, and the CLI gets the text. A
+hash-only value that isn't a string is rejected, since the CLI couldn't use it.
+
 ### 1.2 The call
 
 A backend runs the CLI like this, with `<model>` from the request:
@@ -62,7 +66,8 @@ change replies needs a new `backend` value.
 
 The CLI prints one JSON object. If it can't be parsed, or its `type` isn't `"result"`,
 nothing arrived: the call fails with kind `process` and the exit code. If `is_error` is
-`true`, nothing arrived either (e.g. an unknown model, an API error, or a usage limit). The
+`true`, nothing arrived either (e.g. an unknown model, an API error, a usage limit, or a model
+the subscription doesn't cover). The
 message is the object's `result`, cut to 500 characters, and the kind is:
 
 - `usage-limit` when `api_error` is `"usage_limit_reached"` (the subscription's limit).
@@ -71,11 +76,16 @@ message is the object's `result`, cut to 500 characters, and the kind is:
   present. `httpStatus` is `api_error_status` when that is an integer. As of CLI 2.1.329
   these members are marked internal, so if the CLI stops sending `api_error`, the call
   falls back to the rules below rather than guessing from the message text.
+- `insufficient-credit` when `api_error` is `"model_requires_usage_credits"` or
+  `api_error_code` is `"credits_required"`. CLI 2.1.332 reports these, with
+  `api_error_status` 429 and the message "You're out of usage credits…", when the
+  subscription doesn't cover the model (e.g. Fable on a Pro plan), however little of its
+  limits is used. `httpStatus` is `api_error_status` when that is an integer.
 - else `http`, with `httpStatus` set to `api_error_status` when that is an integer,
 - else `process`.
 
 These failures are handled as format.md §5.3 and README E5 say: not stored by default, and
-a `usage-limit` failure is never stored.
+a `usage-limit` or `insufficient-credit` failure is never stored.
 
 Otherwise the stored reply is the object with only these members, when present, unchanged:
 `type`, `subtype`, `is_error`, `result`, `structured_output`, `stop_reason`,
@@ -161,13 +171,20 @@ OpenRouter's HTTP API at `https://openrouter.ai/api/v1`, with the key sent only 
 The body holds every setting that affects the reply (K2), such as `messages`,
 `temperature`, `max_tokens`, `provider` routing, and `dimensions`, under OpenRouter's own
 names. Long strings in it (e.g. messages) are stored once as text files (format.md §4).
+Any value in it may be hash-only (format.md §3.2), e.g. a picture's data URL, and is sent
+as the value itself.
 
 ### 2.2 Reply
 
 An HTTP error status, a network error, or a timeout means nothing arrived, and the call
 fails with kind `http` (with `httpStatus`), `network`, or `timeout`. A status 200 body
 with an `error` member and no `choices` or `data` is also a failure of kind `http`, with
-`httpStatus` set to `error.code` when that's an integer. A failure's message includes only
+`httpStatus` set to `error.code` when that's an integer. Either way, an `httpStatus` of
+402 means the account's credit doesn't cover the call, and the kind is
+`insufficient-credit` instead of `http`, so it's never stored (format.md §5.3). OpenRouter
+reserves credit for each request in flight, at the output price times `max_tokens` (or the
+model's longest reply when that isn't set), so a 402 can come while the balance covers each
+request on its own. A failure's message includes only
 the body's `error.message`, cut to 300 characters, with the API key replaced by `[key]`.
 Nothing else from an error body is kept: it can include the account's user ID.
 

@@ -9,10 +9,22 @@ from typing import Any, final
 
 from ._errors import FormatError
 from ._json import MAX_SAFE_INTEGER, canonical_bytes, json_file_bytes, parse_json
-from ._stored import HEX64, LoadBlob, Where, check_refs, from_stored, sha256_hex, to_stored
+from ._stored import (
+    HEX64,
+    LoadBlob,
+    Where,
+    check_refs,
+    from_stored,
+    has_hash_only,
+    has_hash_only_ref,
+    hashed_form,
+    sha256_hex,
+    to_stored,
+)
 
 KEY_FORMAT = 1
 ENTRY_FORMAT = 2
+HASH_ONLY_ENTRY_FORMAT = 3  # §9: written only for a key that holds a hash-only value
 LAYOUT_FORMAT = 1
 
 DEFAULT_MAX_ENTRY_BYTES = 1024 * 1024  # §8
@@ -51,7 +63,7 @@ def make_key(
         if type(part) is not str or part == "":
             raise FormatError("invalid-key", f"{name} must be a non-empty string, not {part!r}")
         env[name] = part
-    canonical_bytes(env)  # raises invalid-value for anything §1 forbids
+    canonical_bytes(hashed_form(env))  # raises invalid-value for anything §1 forbids
     return env
 
 
@@ -119,8 +131,8 @@ class EntryRef:
 
 def key_hash_of(env: dict[str, Any]) -> KeyHash:
     """§3.2: names the entry's files. A fingerprint of the request, so it's never handed
-    out (K11)."""
-    return KeyHash(sha256_hex(canonical_bytes(env)))
+    out (K11). A hash-only value counts by its reference (#14)."""
+    return KeyHash(sha256_hex(canonical_bytes(hashed_form(env))))
 
 
 def new_entry_id() -> str:
@@ -230,7 +242,7 @@ def build_entry(
         raise ValueError(f"an entry ID is 64 lowercase hex digits, not {entry_id!r}")
     blobs: dict[str, bytes] = {}
     entry: dict[str, Any] = {
-        "entryFormat": ENTRY_FORMAT,
+        "entryFormat": HASH_ONLY_ENTRY_FORMAT if has_hash_only(env) else ENTRY_FORMAT,
         "entryId": entry_id,
         "key": to_stored(env, "key", blobs),
         "meta": meta,
@@ -265,7 +277,7 @@ def parse_entry(data: bytes) -> Stored:
     if "entryFormat" not in entry:
         raise FormatError("schema", "no entryFormat")
     fmt = entry["entryFormat"]
-    if type(fmt) is not int or fmt != ENTRY_FORMAT:
+    if type(fmt) is not int or fmt not in (ENTRY_FORMAT, HASH_ONLY_ENTRY_FORMAT):
         hint = ""
         if fmt == 1:  # §5.5
             hint = (
@@ -289,6 +301,8 @@ def parse_entry(data: bytes) -> Stored:
     _check_stored_key(entry["key"])
     check_refs(entry["key"], "key")
     check_refs(entry[name], name)
+    if fmt == ENTRY_FORMAT and has_hash_only_ref(entry["key"]):
+        raise FormatError("schema", "a hash-only reference in an entryFormat 2 entry")
     if sha256_hex(canonical_bytes(entry[name])) != digest:
         raise FormatError(
             "content-mismatch", "the stored reply or error doesn't match contentSha256"
@@ -303,7 +317,7 @@ def check_key_matches(stored: Stored, requested: dict[str, Any], load: LoadBlob)
     # A reader must accept other stored forms (e.g. short text in a file), so compare the
     # logical keys too before calling it a mismatch.
     logical = from_stored(stored.key, "key", load)
-    if canonical_bytes(logical) != canonical_bytes(requested):
+    if canonical_bytes(hashed_form(logical)) != canonical_bytes(hashed_form(requested)):
         raise FormatError("key-mismatch", "the stored key isn't the requested key")
 
 

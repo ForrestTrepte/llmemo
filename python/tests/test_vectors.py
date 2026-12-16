@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from llmemo import Cache, CacheMiss, FileStore, FormatError, ReplayedError, Vector
+from llmemo import Cache, CacheMiss, FileStore, FormatError, HashOnly, ReplayedError, Vector
 from llmemo._entry import (
     EntryRef,
     build_entry,
@@ -22,6 +22,7 @@ from llmemo._entry import (
     parse_entry,
 )
 from llmemo._json import canonical_bytes
+from llmemo._stored import hashed_form
 
 VECTORS = Path(__file__).resolve().parents[2] / "spec" / "vectors"
 
@@ -48,13 +49,16 @@ def key_args(key: dict[str, Any]) -> dict[str, Any]:
 
 
 def unmark(v: Any) -> Any:
-    """Turn the vectors' `{"$test.vector": ...}` notation into llmemo's Vector."""
+    """Turn the vectors' `{"$test.vector": ...}` and `{"$test.hashOnly": ...}` notation
+    into llmemo's Vector and HashOnly."""
     if isinstance(v, list):
         return [unmark(x) for x in v]
     if isinstance(v, dict):
         if v.keys() == {"$test.vector"}:
             spec = v["$test.vector"]
             return Vector(spec["values"], dtype=spec["dtype"])
+        if v.keys() == {"$test.hashOnly"}:
+            return HashOnly(unmark(v["$test.hashOnly"]))
         return {k: unmark(x) for k, x in v.items()}
     return v
 
@@ -76,8 +80,8 @@ INVALID_KEYS = load(VECTORS / "invalid-keys.json")
 @pytest.mark.parametrize("case", KEYS, ids=[c["name"] for c in KEYS])
 def test_key(case: dict[str, Any]) -> None:
     inp = case["input"]
-    env = make_key(inp["request"], **key_args(inp))
-    assert canonical_bytes(env) == case["canonical"].encode("utf-8")
+    env = make_key(unmark(inp["request"]), **key_args(inp))
+    assert canonical_bytes(hashed_form(env)) == case["canonical"].encode("utf-8")
     h = key_hash_of(env).reveal_key_hash()  # key-hash-ok: the vectors give key hashes
     assert h == case["sha256"]
 
@@ -90,7 +94,7 @@ def test_invalid_key(case: dict[str, Any]) -> None:
     else:
         request, args = json.loads(case["requestJson"]), {}
     with pytest.raises(FormatError) as e:
-        make_key(request, **args)
+        make_key(unmark(request), **args)
     assert e.value.code == case["error"]
 
 
@@ -105,7 +109,7 @@ def test_entry_write(folder: Path, tmp_path: Path) -> None:
     case = load(folder / "case.json")
     store = FileStore(tmp_path / "cache")
     store.open(create=True)
-    env = make_key(case["key"]["request"], **key_args(case["key"]))
+    env = make_key(unmark(case["key"]["request"]), **key_args(case["key"]))
     entry_id = case["entryId"]
     if "error" in case:
         built = build_entry(env, case["meta"], entry_id=entry_id, error=case["error"])
@@ -122,7 +126,7 @@ def test_entry_write(folder: Path, tmp_path: Path) -> None:
 def test_entry_read(folder: Path) -> None:
     case = load(folder / "case.json")
     cache = Cache(folder / "cache", mode="replay")
-    request, args = case["key"]["request"], key_args(case["key"])
+    request, args = unmark(case["key"]["request"]), key_args(case["key"])
     if "failureId" in case:
         # A failure record doesn't affect lookups (spec §5.3).
         with pytest.raises(CacheMiss):
@@ -156,7 +160,7 @@ READ_ERRORS = case_dirs("read-errors")
 def test_read_ok(folder: Path) -> None:
     case = load(folder / "case.json")
     cache = Cache(folder / "cache", mode="replay")
-    result = cache.call(case["key"]["request"], no_call, **key_args(case["key"]))
+    result = cache.call(unmark(case["key"]["request"]), no_call, **key_args(case["key"]))
     assert result.entry_id == case["expectedEntryId"]
     assert same(result.reply, case["expectedReply"])
 
@@ -172,5 +176,5 @@ def test_read_error(folder: Path) -> None:
         sizes["max_blob_bytes"] = limits["blobBytes"]
     cache = Cache(folder / "cache", mode="replay", **sizes)
     with pytest.raises(FormatError) as e:
-        cache.call(case["key"]["request"], no_call, **key_args(case["key"]))
+        cache.call(unmark(case["key"]["request"]), no_call, **key_args(case["key"]))
     assert e.value.code == case["expectedErrorCode"], str(e.value)

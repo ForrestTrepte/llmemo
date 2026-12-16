@@ -9,7 +9,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -35,11 +35,11 @@ from ._entry import (
     new_entry_id,
     parse_entry,
 )
-from ._errors import BackendError, CacheMiss, FormatError, ReplayedError
+from ._errors import ACCOUNT_KINDS, BackendError, CacheMiss, FormatError, ReplayedError
 from ._ledger import Ledger
 from ._stats import SpendLimit, Stats
 from ._store import FileStore, Store, log
-from ._stored import Where, decode_blob, from_stored, refs, sha256_hex
+from ._stored import Where, decode_blob, from_stored, refs, sha256_hex, without_hash_only
 
 Mode = Literal["record", "replay"]
 Failures = Literal["discard", "save", "replay"]
@@ -366,7 +366,8 @@ class Cache:
         The key is `request` (any JSON value: every input that affects the reply, K2),
         with `label`, `variant`, and `attempt` (K3-K5). `tags` and `extra` are stored as
         metadata only (K6). `fn` returns a Reply or a bare JSON value; to have a failure
-        saved, it raises BackendError.
+        saved, it raises BackendError. A value wrapped in `HashOnly` is stored by its hash
+        only, and `fn` gets the value itself (#14).
 
         `refresh=True` calls the backend again and replaces the entry (M3, S7), at most
         once per key per Cache, so later calls in the same run hit the new entry. It's
@@ -392,7 +393,7 @@ class Cache:
                         return hit
                     started = self._before_call(info)
                     try:
-                        out = fn(info.request)
+                        out = fn(without_hash_only(info.request))  # #14
                     except BackendError as e:
                         self._save_failure(info, key, h, e, started, replace=fresh)
                         raise
@@ -436,7 +437,7 @@ class Cache:
                         return hit
                     started = self._before_call(info)
                     try:
-                        out = await fn(info.request)
+                        out = await fn(without_hash_only(info.request))
                     except BackendError as e:
                         self._save_failure(info, key, h, e, started, replace=fresh)
                         raise
@@ -479,6 +480,51 @@ class Cache:
                 e.add_note(f"llmemo: a damaged entry file in {self._store!r}; {_VERIFY}")
                 raise
             yield Entry(ref, stored, self._load_blob)
+
+    def remove(self, entries: Iterable[Entry]) -> int:
+        """Delete these entries, error entries, and failure records, chosen from
+        `entries()` or `find()`, and return how many were deleted (T10).
+
+        Choose them by whatever you like, e.g. every saved failure with HTTP status 402:
+
+            cache.remove(
+                e for e in cache.entries(failures=True)
+                if e.error is not None and e.error.get("httpStatus") == 402
+            )
+
+        A removed key misses, so the next call in record mode calls the backend again.
+        Each file is read again first and deleted only if it still holds the same entry
+        (by entry ID), so an entry refreshed since it was listed is kept. An entry whose
+        key is being recorded or refreshed right now is skipped, with a warning. The text
+        and vector files it used stay, since other entries may use them. The stats and
+        hooks aren't affected.
+
+        In a git repository, the deletions show as removed files to commit.
+        """
+        self._open()
+        removed = 0
+        for entry in list(entries):  # listing reads the files this deletes
+            ref = entry._ref
+            if ref.failure_id is not None:
+                # A failure record has its own name and is never replaced (§5.3).
+                removed += self._remove_if_same(ref, entry.entry_id)
+                continue
+            if not self._store.try_lock(ref.key_hash):
+                log.warning(
+                    "llmemo: entry %s is being recorded, so it wasn't removed", entry.entry_id
+                )
+                continue
+            try:
+                removed += self._remove_if_same(ref, entry.entry_id)
+            finally:
+                self._store.unlock(ref.key_hash)
+        return removed
+
+    def _remove_if_same(self, ref: EntryRef, entry_id: str) -> bool:
+        data = self._store.read_entry(ref, self._max_entry_bytes)
+        if data is None or parse_entry(data).entry_id != entry_id:
+            return False  # already removed, or refreshed since it was listed
+        return self._store.remove_entry(ref)
 
     def verify(self) -> list[Problem]:
         """Check every file in the cache (T5) and return the problems found, each with
@@ -788,8 +834,9 @@ class Cache:
         replace: bool,
     ) -> None:
         """E5: no reply arrived. Save it only if asked to."""
-        if self._failures == "discard" or error.kind == "usage-limit":
-            # A usage limit is about the account, not the request (spec §5.3). With
+        if self._failures == "discard" or error.kind in ACCOUNT_KINDS:
+            # A usage limit or missing credit is about the account, not the request
+            # (spec §5.3, #13). With
             # nothing saved there's no entry ID, and the key hash is never logged (K11).
             self._log_line_info("failed", info, error.kind, None)
             return

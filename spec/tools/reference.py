@@ -21,6 +21,8 @@ from typing import Any
 
 KEY_FORMAT = 1
 ENTRY_FORMAT = 2
+HASH_ONLY_ENTRY_FORMAT = 3  # §9: an entry whose key holds a hash-only value
+ENTRY_FORMATS = (ENTRY_FORMAT, HASH_ONLY_ENTRY_FORMAT)
 LAYOUT_FORMAT = 1
 LEDGER_FORMAT = 1
 
@@ -36,6 +38,7 @@ NEEDS_ESCAPE = re.compile(r"\$+llmemo")  # §4.3, matched at the start of a name
 ESCAPED = re.compile(r"\$\$+llmemo")
 RESERVED = re.compile(r"\$llmemo")
 REF_KINDS = {"$llmemo.text": "txt", "$llmemo.f64": "f64", "$llmemo.f32": "f32"}
+HASH_ONLY_REF = "$llmemo.sha256"  # §4.2: a hash-only value, with no file
 
 GITATTRIBUTES = (
     "# Written by llmemo. Stored text keeps its exact bytes.\n"
@@ -61,6 +64,13 @@ class Vector:
 
     values: tuple[float, ...]
     dtype: str  # "f64" or "f32"
+
+
+@dataclass(frozen=True)
+class HashOnly:
+    """A request value the caller marked to be kept by hash only (§3.3, §4.2)."""
+
+    value: object
 
 
 # §1 JSON values -------------------------------------------------------------------
@@ -223,7 +233,7 @@ def make_key(
         if not isinstance(part, str) or part == "":
             raise FormatError("invalid-key", f"{name} must be a non-empty string")
         env[name] = part
-    check_value(env)
+    check_value(hashed_form(env))
     return env
 
 
@@ -238,9 +248,36 @@ def check_key(env: object) -> None:
         raise FormatError("schema", "keyFormat")
 
 
+def hash_only_ref(h: HashOnly) -> dict[str, str]:
+    """§3.2: a hash-only value is written as a reference to the SHA-256 of its canonical
+    JSON. The value must be plain JSON (no hash-only value inside another)."""
+    return {HASH_ONLY_REF: sha256_hex(canonical_bytes(h.value))}
+
+
+def hashed_form(v: object) -> object:
+    """§3.2: the key envelope as hashed and compared, with hash-only values as references."""
+    if isinstance(v, HashOnly):
+        return hash_only_ref(v)
+    if isinstance(v, list):
+        return [hashed_form(item) for item in v]
+    if isinstance(v, dict):
+        return {k: hashed_form(item) for k, item in v.items()}
+    return v
+
+
+def has_hash_only(v: object) -> bool:
+    if isinstance(v, HashOnly):
+        return True
+    if isinstance(v, list):
+        return any(has_hash_only(item) for item in v)
+    if isinstance(v, dict):
+        return any(has_hash_only(item) for item in v.values())
+    return False
+
+
 def key_hash(env: dict[str, Any]) -> str:
     """§3.2. Names the entry's file; never handed out."""
-    return sha256_hex(canonical_bytes(env))
+    return sha256_hex(canonical_bytes(hashed_form(env)))
 
 
 # §4 Stored form -------------------------------------------------------------------
@@ -265,8 +302,14 @@ def vector_bytes(vec: Vector) -> bytes:
     raise FormatError("invalid-value", f"unknown vector dtype {vec.dtype!r}")
 
 
-def to_stored(v: object, blobs: dict[str, bytes], allow_vectors: bool) -> object:
+def to_stored(
+    v: object, blobs: dict[str, bytes], allow_vectors: bool, allow_hash_only: bool = False
+) -> object:
     """Logical value -> stored value (§4.6). Adds the files to write to blobs."""
+    if isinstance(v, HashOnly):
+        if not allow_hash_only:
+            raise FormatError("invalid-value", "hash-only values are allowed only in the key")
+        return hash_only_ref(v)  # no file
     if isinstance(v, Vector):
         if not allow_vectors:
             raise FormatError("invalid-value", "vectors are allowed only in the reply")
@@ -283,14 +326,16 @@ def to_stored(v: object, blobs: dict[str, bytes], allow_vectors: bool) -> object
             return {"$llmemo.text": h}
         return v
     if isinstance(v, list):
-        return [to_stored(item, blobs, allow_vectors) for item in v]
+        return [to_stored(item, blobs, allow_vectors, allow_hash_only) for item in v]
     if isinstance(v, dict):
         out: dict[str, object] = {}
         for k, item in v.items():
             if not isinstance(k, str):
                 raise FormatError("invalid-value", f"member name {k!r} isn't a string")
             check_string(k, "member name")
-            out["$" + k if NEEDS_ESCAPE.match(k) else k] = to_stored(item, blobs, allow_vectors)
+            out["$" + k if NEEDS_ESCAPE.match(k) else k] = to_stored(
+                item, blobs, allow_vectors, allow_hash_only
+            )
         return out
     check_value(v)
     return v
@@ -339,21 +384,32 @@ def from_stored(v: object, where: str, root: Path | None, limits: Limits) -> obj
     reserved = [k for k in v if RESERVED.match(k)]
     if reserved:
         name = reserved[0]
-        if len(v) != 1 or name not in REF_KINDS:
+        if len(v) != 1 or (name not in REF_KINDS and name != HASH_ONLY_REF):
             raise FormatError("schema", f"malformed reference {sorted(v)}")
-        ext = REF_KINDS[name]
-        if ext != "txt" and where != "reply":
+        if name == HASH_ONLY_REF and where != "key":
+            raise FormatError("schema", f"hash-only reference in {where}")
+        ext = REF_KINDS.get(name)
+        if ext not in ("txt", None) and where != "reply":
             raise FormatError("schema", f"vector reference in {where}")
         h = v[name]
         if not isinstance(h, str) or not HEX64.fullmatch(h):
             raise FormatError("schema", f"bad reference {h!r}")
-        if root is None:
-            return v
+        if root is None or ext is None:
+            return v  # a hash-only value reads back as its reference (§4.6)
         return decode_blob(read_blob(root, h, ext, limits), ext)
     return {
         (k[1:] if ESCAPED.match(k) else k): from_stored(item, where, root, limits)
         for k, item in v.items()
     }
+
+
+def has_hash_only_ref(v: object) -> bool:
+    """Whether a stored value (syntax already checked) holds a hash-only reference."""
+    if isinstance(v, list):
+        return any(has_hash_only_ref(item) for item in v)
+    if isinstance(v, dict):
+        return HASH_ONLY_REF in v or any(has_hash_only_ref(item) for item in v.values())
+    return False
 
 
 # §6 Writing files -----------------------------------------------------------------
@@ -399,9 +455,9 @@ def build_entry(
         raise ValueError("an entry ID is 64 lowercase hex digits")
     blobs: dict[str, bytes] = {}
     entry: dict[str, Any] = {
-        "entryFormat": ENTRY_FORMAT,
+        "entryFormat": HASH_ONLY_ENTRY_FORMAT if has_hash_only(env) else ENTRY_FORMAT,
         "entryId": entry_id,
-        "key": to_stored(env, blobs, False),
+        "key": to_stored(env, blobs, False, allow_hash_only=True),
         "meta": meta,
     }
     if error is not None:
@@ -586,7 +642,7 @@ def read_entry_file(
         raise FormatError("schema", "entry isn't an object")
     if "entryFormat" not in entry:
         raise FormatError("schema", "no entryFormat")
-    if entry["entryFormat"] != ENTRY_FORMAT or isinstance(entry["entryFormat"], bool):
+    if entry["entryFormat"] not in ENTRY_FORMATS or isinstance(entry["entryFormat"], bool):
         raise FormatError("unsupported-format", f"entryFormat {entry['entryFormat']!r}")
     has_reply, has_error = "reply" in entry, "error" in entry
     content_name = "reply" if has_reply else "error"
@@ -601,13 +657,15 @@ def read_entry_file(
     stored_key = entry["key"]
     from_stored(stored_key, "key", None, limits)
     from_stored(entry[content_name], content_name, None, limits)
+    if entry["entryFormat"] == ENTRY_FORMAT and has_hash_only_ref(stored_key):
+        raise FormatError("schema", "a hash-only reference in an entryFormat 2 entry")
     if sha256_hex(canonical_bytes(entry[content_name])) != entry["contentSha256"]:
         raise FormatError("content-mismatch", path.name)
     key = from_stored(stored_key, "key", root, limits)
     check_key(key)
     assert isinstance(key, dict)
     if requested is not None:
-        if canonical_bytes(key) != canonical_bytes(requested):
+        if canonical_bytes(key) != canonical_bytes(hashed_form(requested)):
             raise FormatError("key-mismatch", path.name)
     elif not path.name.startswith(key_hash(key)):
         raise FormatError("key-mismatch", path.name)

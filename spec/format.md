@@ -114,6 +114,25 @@ The hash covers the full text of every string. It doesn't depend on how the entr
 stored (§4), so the rules for storing text and vectors can change without changing
 hashes.
 
+**Hash-only values.** The caller may mark any value in `request` as **hash-only**, so that
+it's kept by hash and never written to the cache: for example a picture whose license
+forbids publishing it, when the reply may be published (#14). The backend still gets the
+value itself. Everywhere the key is hashed or compared, a hash-only value counts as the
+reference
+
+```
+{"$llmemo.sha256": "<SHA-256 of the value's canonical JSON (§2), lowercase hex>"}
+```
+
+so the key hash covers the reference, not the value. The value is any JSON value (for a
+string, the canonical JSON includes its quotes). It can't itself contain a hash-only value
+(`invalid-value`). A request holding this reference object as ordinary data makes the same
+key as the hash-only value it names. Keys with no hash-only value hash as before.
+
+A hash-only value hides its content, not whether a known value was sent: anyone holding a
+candidate can hash it and compare. That's fine for pictures and documents, but a short or
+guessable value isn't hidden by it.
+
 A key hash is a fingerprint of its request: anyone who can guess a request can hash the
 guess and compare. So it isn't the ID that llmemo hands out. That's the **entry ID**
 (§5.5), which says nothing about the request. An implementation must not put a key hash
@@ -142,7 +161,8 @@ These aren't format rules, but they keep keys stable. Built-in backends follow t
 - **Attachments (K9)** go in the request by content hash, not by path or bytes. The
   recommended form is an object with `sha256` (64 lowercase hex digits of the file's
   bytes) and `mediaType`, e.g. `{"sha256": "…", "mediaType": "image/png"}`. llmemo
-  doesn't store the attachment itself.
+  doesn't store the attachment itself. If the backend needs the content itself in the
+  request (e.g. a data URL), mark it hash-only (§3.2) so it isn't stored either.
 - **No cache policy in the key.** Expiry times, cache modes, and similar settings must
   not go in the key: changing them would invalidate every entry (Inspect AI puts its
   expiry in the key, and suffers for it).
@@ -157,7 +177,8 @@ file. This section says how to convert between them.
 
 ### 4.1 Where it applies
 
-The conversion applies to three values in an entry: `key`, `reply`, and `error` (§5).
+The conversion applies to three values in an entry: `key`, `reply`, and `error` (§5). The
+logical key may hold hash-only values (§3.2), which have no file.
 It doesn't apply to `meta`, which is always stored as is.
 
 ### 4.2 References
@@ -169,12 +190,14 @@ A **reference** is an object with exactly one member, whose name is one of these
 | `$llmemo.text` | 64 lowercase hex digits | `<id>.txt` | A string |
 | `$llmemo.f64` | 64 lowercase hex digits | `<id>.f64` | An array of numbers |
 | `$llmemo.f32` | 64 lowercase hex digits | `<id>.f32` | An array of numbers |
+| `$llmemo.sha256` | 64 lowercase hex digits | nothing | A hash-only value (§3.2) |
 
-The hex digits are the SHA-256 of the referenced file's bytes. A reader must check that
+The hex digits are the SHA-256 of the referenced file's bytes, or for `$llmemo.sha256`,
+of the hash-only value's canonical JSON. A reader must check that
 the value is exactly 64 characters from `0-9a-f` before using it to build a path; anything
 else is a `schema` error. This keeps a hostile entry from naming a file outside the cache
-(S8). Vector references may appear only in `reply`. Text references may appear in `key`,
-`reply`, and `error`.
+(S8). Vector references may appear only in `reply`, and `$llmemo.sha256` only in `key`.
+Text references may appear in `key`, `reply`, and `error`.
 
 ### 4.3 Escaping member names
 
@@ -238,11 +261,15 @@ typed array in the platform's byte order.
   written.
 - A marked vector becomes `{"$llmemo.f64": <id>}` or `{"$llmemo.f32": <id>}`, and the
   vector file is written.
+- A hash-only value in the key becomes `{"$llmemo.sha256": <id>}` (§3.2). No file is
+  written.
 - An object's member names are escaped (§4.3), and its values converted.
 - An array's items are converted. Other values are unchanged.
 
 **Stored to logical** (reading) is the reverse: references are replaced by their content
-(after checking it), and escaped names lose one `$`.
+(after checking it), and escaped names lose one `$`. A `$llmemo.sha256` reference has no
+content to read: it reads back as a hash-only value whose value is unknown, which an API
+may show as a placeholder holding the hash.
 
 ## 5. Entries
 
@@ -252,7 +279,7 @@ An entry file holds one object with these members, and no others:
 
 | Member | Required | Value |
 |---|---|---|
-| `entryFormat` | yes | `2` |
+| `entryFormat` | yes | `3` if the key holds a hash-only value (§3.2), else `2` (§9) |
 | `entryId` | yes | The entry ID (§5.5): 64 lowercase hex digits |
 | `key` | yes | The stored form (§4) of the key envelope (§3.1) |
 | `reply` | one of `reply` or `error` | The stored form of the backend's raw reply, any JSON value (E1) |
@@ -326,7 +353,7 @@ The error object:
 
 | Member | Required | Value |
 |---|---|---|
-| `kind` | yes | A string. Backends should use one of `timeout`, `network`, `http`, `process`, `usage-limit`, `other`. Readers must accept any string |
+| `kind` | yes | A string. Backends should use one of `timeout`, `network`, `http`, `process`, `usage-limit`, `insufficient-credit`, `other`. Readers must accept any string |
 | `message` | yes | A string |
 | `httpStatus` | no | An integer HTTP status code |
 | `exitCode` | no | An integer process exit code |
@@ -341,6 +368,10 @@ Kind `usage-limit` means the account's usage limit refused the call (e.g. a subs
 stores it, as either a failure record or an error entry: replaying it would block the call
 after the limit resets. When the backend reports them, `details` is an object with
 `resetsAt` (a UTC timestamp, §5.4) and `limitType` (the backend's name for the limit).
+
+Kind `insufficient-credit` means the account can't pay for the call: its credit is too
+low, or its plan doesn't cover the model. Like `usage-limit`, it's about the account, so a
+writer never stores it. Waiting doesn't fix it; adding credits or switching models does.
 
 ### 5.4 Metadata
 
@@ -518,6 +549,12 @@ duplicate call (S5).
 (§7.3), the writer writes a temporary file as above and then renames it over the entry,
 which replaces it atomically. The replacement has a new entry ID (§5.5).
 
+**Removing** an entry, error entry, or failure record deletes its file, after which its key
+misses. For an entry or error entry, the remover holds the entry's lock (§7.3) and first
+checks that the file still holds the entry it means to remove (by entry ID), so an entry
+refreshed meanwhile is kept. Failure records are never replaced, so they need no lock.
+Text and vector files are left in place, since other entries may use them.
+
 ### 7.3 Locks
 
 Locks keep parallel processes from paying for the same missing entry (S6). Within one
@@ -553,12 +590,13 @@ Given a requested key envelope, a reader:
 2. Checks the file's size before reading it. The default limit is **1 MiB**, and it
    should be configurable (`too-large`).
 3. Parses it (§6.2, `invalid-json`), and checks the values (§1, `invalid-value`).
-4. Checks `entryFormat` (`unsupported-format` if it isn't 2) and the schema of §5
-   (`schema`), including `entryId` and the reference syntax (§4.2, §4.3).
+4. Checks `entryFormat` (`unsupported-format` if it isn't 2 or 3) and the schema of §5
+   (`schema`), including `entryId` and the reference syntax (§4.2, §4.3). A
+   `$llmemo.sha256` reference in an `entryFormat` 2 entry is a `schema` error.
 5. Checks `contentSha256` against the stored `reply` or `error` (`content-mismatch`).
 6. Converts the stored key to its logical form and compares its canonical JSON with that
-   of the requested key (`key-mismatch`). This catches edited keys, copied or renamed
-   files, and hash collisions (K10). An implementation may skip loading a text file here
+   of the requested key (`key-mismatch`), each with its hash-only values as references
+   (§3.2). This catches edited keys, copied or renamed files, and hash collisions (K10). An implementation may skip loading a text file here
    by comparing the requested string's SHA-256 with the reference instead.
 7. Converts the stored reply or error to its logical form. Each text or vector file is
    checked for existence (`blob-missing`), size (`too-large`, default limit **16 MiB**),
@@ -612,7 +650,10 @@ path, and errors about damaged files should point to it rather than name the fil
   required member, a new kind of reference, or a change to the stored-text rule in §4.4
   (since that changes the bytes writers produce). Adding an optional `meta` member
   doesn't need a change. A reader must refuse an `entryFormat` it doesn't know.
-  Version 2 added `entryId` (§5.5); readers don't accept version 1.
+  Version 2 added `entryId` (§5.5); readers don't accept version 1. Version 3 is version 2
+  plus hash-only references (`$llmemo.sha256`, §4.2), and is written only for an entry whose
+  key holds one, so every other entry keeps its bytes and older readers refuse only the
+  entries they can't read, as `unsupported-format` rather than damage.
 - **`layoutFormat`** changes when file names or folders change.
 - **`ledgerFormat`** changes when a ledger row gains a required member, or a member's
   meaning changes (§10). Adding an optional member or a new `kind` doesn't need a change.

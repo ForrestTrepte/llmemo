@@ -2,12 +2,14 @@
 
 A record-and-replay cache for LLM calls, stored as plain files that are committed to git.
 
-**Status (2026-12-02): version 0.4.0 of the Python package is released** to the
+**Status (2026-12-16): version 0.5.0 of the Python package is released** to the
 [format spec](spec/README.md): keys and hashing, the stored form, file and memory stores,
 `call()`/`acall()`, record and replay modes, refresh, failures, stats, hooks, locking, the
 spending limit and spending ledger, random entry IDs (K11), listing, finding, and verifying
-entries, subscription usage readings (M8) and the rates computed from them
-(`llmemo limits`), and the built-in Claude CLI and OpenRouter backends (A10). It passes every shared test vector. Pruning (T3), the cost report (T4), and
+entries, removing chosen entries (T10), hash-only request values (K12), subscription usage
+readings (M8) and the rates computed from them (`llmemo limits`), and the built-in Claude
+CLI and OpenRouter backends (A10), which stop cleanly at a usage limit or when the account
+can't pay. It passes every shared test vector. Pruning (T3), the cost report (T4), and
 verify's secret scan (T5) aren't written yet. This README holds the project's goals and requirements. The first implementation will be a Python package, and its first
 user is [ConceptExpansion](https://github.com/ForrestTrepte/ConceptExpansion). A TypeScript
 package that reads and writes the same cache format may follow, in this same repository.
@@ -17,7 +19,7 @@ package that reads and writes the same cache format may follow, in this same rep
 Install the Python package from this repository. There's no PyPI release.
 
 ```
-uv add "llmemo @ git+https://github.com/ForrestTrepte/llmemo@v0.4.0#subdirectory=python"
+uv add "llmemo @ git+https://github.com/ForrestTrepte/llmemo@v0.5.0#subdirectory=python"
 ```
 
 Your `uv.lock` pins the exact commit. Change the tag in that command to upgrade. The package's
@@ -68,6 +70,13 @@ Things to know:
   `ClaudeCli` raises `UsageLimitReached` (a `BackendError`) with `resets_at`, a UTC
   `datetime`, or `None` if the CLI didn't say. It's never saved as a failure. Stop the run,
   and rerun after `resets_at`: everything recorded so far replays from the cache.
+- **Stop cleanly when the account can't pay.** OpenRouter's HTTP 402 (credit too low) and
+  `claude -p`'s "out of usage credits" (the plan doesn't cover the model, e.g. Fable on
+  Pro) raise `InsufficientCredit` (a `BackendError`), which is never saved either. Waiting
+  won't help: add credits or switch models, then rerun. OpenRouter reserves credit for
+  every request in flight at the output price times `max_tokens` (the model's longest
+  reply if it isn't set), so set `max_tokens` when running several calls on a small
+  balance.
 - **Measure a run against the subscription's limits** with
   `claude.record_usage(ledger, source="run my-run start")` before the run's first call,
   and again with `"… end"` in a `finally`. Each writes a reading of every limit window to
@@ -86,6 +95,19 @@ Things to know:
 - **If the cache is damaged**, errors don't name the file, since file names are hashes of
   requests that may be private (K11). Run `cache.verify()`, which lists every damaged file
   with its path.
+- **Remove entries** with `cache.remove(...)`, passing entries from `cache.entries()`
+  chosen by whatever you like. For example, to stop saved failures from replaying (such as
+  account errors saved by 0.4.0, which are kind `http`):
+  `cache.remove(e for e in cache.entries(failures=True) if e.error and e.error.get("httpStatus") == 402)`.
+  Commit the deleted files.
+- **Keep private inputs out of the cache** with `HashOnly(value)` anywhere in a request,
+  e.g. a picture you may not publish:
+  `{"image_url": {"url": HashOnly(data_url)}}` for OpenRouter, or a `HashOnly(text)` part
+  of `ClaudeCli.request`'s `prompt` or `system`. The backend gets the value, but the cache
+  stores only its SHA-256, so the reply can be committed without it. The same value hits;
+  a different one misses. The hash hides the content, not whether a guessed value was
+  used, so it doesn't protect short or guessable values. llmemo 0.4 and earlier refuse
+  these entries (`entryFormat` 3).
 - **Parse and validate the reply every time.** llmemo stores the raw reply. A reply that
   arrived but is invalid is cached like any other (E5).
 
@@ -196,6 +218,11 @@ last commit that has it), and `[T]`, `[WS]`, and `[SC]` stand for Threshold, Wor
   either is a fingerprint: a published one lets anyone confirm a guess about a private
   request ([spec/format.md](spec/format.md) §5.5). An entry converted from the first
   format keeps the key hash it already had as its ID, until it's refreshed. `[user]`
+- **K12. Hash-only request values.** The caller can mark any value in a request to be
+  kept by its hash only. The backend gets the value, but no file in the cache holds it,
+  so a cache can be committed when its replies may be published but some inputs (e.g.
+  licensed pictures) may not. The same value still hits and a different one misses
+  ([spec/format.md](spec/format.md) §3.2). `[user]`
 
 ### Entries
 
@@ -222,7 +249,8 @@ last commit that has it), and `[T]`, `[WS]`, and `[SC]` stand for Threshold, Wor
   saved for diagnosis or replayed on purpose, as WordSpace does with `.exception` and
   `.inject` files. A usage limit (e.g. a subscription's 5-hour limit) has its own error,
   with the reset time when the backend reports it, and is never saved, since it's about the
-  account rather than the request. `[CE 10] [T] [WS] [user]`
+  account rather than the request. So does an account that can't pay for the call (its
+  credit is too low, or its plan doesn't cover the model). `[CE 10] [T] [WS] [user]`
 - **E6. (later) Streaming.** A complete reply (text plus any tool call) can be replayed
   as a stream, so a cached chat feels the same as a live one. `[T]`
 
@@ -385,6 +413,9 @@ There is no default mode. The caller must choose one. `[user]`
 - **T9. (later) Maintain failure records:** delete saved failures once the call has
   succeeded, and mark failures that keep happening for replay (WordSpace's
   `maintain_exception_cache`). `[WS]`
+- **T10. Remove entries** chosen by the caller, including error entries and failure records,
+  e.g. account errors saved before they were recognized (#13), so the call is made again.
+  `[user]`
 
 ### Cross-language
 
@@ -564,6 +595,14 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-12-02 | `subscription_rates()` (#11) pairs readings within a run by default, counts every `billing: subscription` call row between them (whichever run wrote it, not the probe's cost), and skips a window that reset (its `resetsAt` changed or its utilization fell) or was full. `percent_per_usd` is a ratio of sums (the spans' rates averaged by cost), kept within `percent_per_usd_min`..`_max`, the overlap of each span's ±1-point interval; no overlap is `consistent=False`. Pairs with no calls whose window rose by more than a point are counted as `unexplained` | Between runs, interactive use moves the windows too (4 points in 19 minutes in ConceptExpansion's ledger). The issue's ±1 point per span widened with every small run and went negative for the weekly window, while the overlap is a strict bound that narrows with data, and an empty one flags a limit change or unrecorded use |
 | 2026-12-02 | The package installs an `llmemo` command (also `python -m llmemo`), and its first subcommand is `llmemo limits` (#11), not `usage`. It takes several ledger folders, and prints a table or `--json` | ConceptExpansion wants the rate and what's left at a glance. "Usage" already means token counts and the probe, and a later `llmemo spending` can report API and subscription spending without overlapping. Several folders, since one account's calls can be recorded in several repos. This starts T7 |
 | 2026-12-02 | Version 0.4.0, tagged `v0.4.0` | It adds `subscription_rates()` and the `llmemo` command, and removes `convert_format_1()` |
+| 2026-12-16 | Issues #13 and #14, and a way to remove entries, go into 0.5.0 on one branch, one commit each | The owner asked for them in the next release |
+| 2026-12-16 | An account that can't pay is failure kind `insufficient-credit`, raised as `InsufficientCredit` and never stored, like `usage-limit` (#13). OpenRouter's HTTP 402 is one. `ClaudeCli` detects the CLI's `api_error: "model_requires_usage_credits"` or `api_error_code: "credits_required"` (seen from CLI 2.1.332 for Fable on a Pro plan), not the message text. Its `str()` says to add credits or switch models. The balance isn't fetched on a 402 | Saved, they made a run use up its retries on the account's error and replay it after the account was fixed. Fetching the balance would add an HTTP call inside error handling, for a number the message usually implies |
+| 2026-12-16 | `Cache.remove(entries)` (T10) deletes entries, error entries, and failure records that the caller chose from `entries()` or `find()`, and returns how many it deleted. An entry is removed under its lock, and only if its entry ID still matches, and a locked entry is skipped with a warning. Text and vector files stay | One general method, with selection left to the caller, since `entries()` already lists everything with no index. Deleting text files would need every other entry read (that's pruning, T3), and refreshed entries must survive a stale list |
+| 2026-12-16 | `HashOnly(value)` marks a request value to be kept by hash only (K12, #14). The key hash and K10 compare treat it as `{"$llmemo.sha256": <SHA-256 of its canonical JSON>}`, unsalted, with no file. A key read back holds a `HashOnly` with `sha256` and no value (`value` raises), whose `repr` hides the hash. Backends get the value | A new reference kind alongside text and vectors. Hashing the canonical JSON covers any JSON value. A salt would stop clones from matching unless it were committed, and then it wouldn't hide anything. A read-back key still looks up its entry |
+| 2026-12-16 | An entry whose key holds a hash-only value is `entryFormat` 3, and every other entry stays 2. Readers accept both, and a hash-only reference in a format 2 entry is `schema`. `keyFormat` stays 1 | Older readers refuse only the entries they can't read, with `unsupported-format` rather than reporting damage, and caches without hash-only values don't change by a byte. Old keys never hold the reference, so no key changes meaning |
+| 2026-12-16 | A request holding the reference object `{"$llmemo.sha256": h}` as plain data makes the same key as the hash-only value it names | The alternative, escaping caller names in the hashed form, would change the hash of existing keys with `$llmemo` names. The stored forms still differ, and a reader that only has the hash can build the key |
+| 2026-12-16 | `ClaudeCli.request` accepts a `HashOnly` string as `prompt`, `system`, or any part of either, but not a `HashOnly` of another type. Both built-in backends replace markers with their values when called directly, not only through a `Cache` | The CLI needs text, so another type would only fail at call time. A direct call is how a caller tests a request before caching it |
+| 2026-12-16 | Version 0.5.0, tagged `v0.5.0` | It adds `InsufficientCredit`, `Cache.remove()`, and `HashOnly`, whose entries are `entryFormat` 3 |
 
 ## Open questions
 
@@ -571,15 +610,29 @@ None right now.
 
 ## Next steps
 
-0.4.0 adds `subscription_rates()` and `llmemo limits` (#11). ConceptExpansion runs on 0.3.0;
-when it upgrades, its docs' mention of a future `llmemo usage` command becomes `llmemo
-limits`. Next are the maintenance tools, roughly in this order:
+0.5.0 adds `InsufficientCredit` (#13), `Cache.remove()` (T10), and `HashOnly` (#14, K12,
+`entryFormat` 3). ConceptExpansion runs on 0.3.0. When it upgrades: its docs' mention of a
+future `llmemo usage` command becomes `llmemo limits`, and it can delete the account errors
+it saved before #13 with `Cache.remove()`. Entries it records with `HashOnly` can't be read
+by llmemo 0.4 or earlier.
+
+Possible follow-ups to this release:
+
+- A command-line form of `Cache.remove()`, e.g. `llmemo remove <cache> --http-status 402`.
+- A helper that marks every `image_url.url` in an OpenRouter request as `HashOnly`.
+- The rest of #13's extras: the OpenRouter balance in `InsufficientCredit`, and checking up
+  front whether the CLI's subscription covers a model.
+
+Then the maintenance tools, roughly in this order:
 
 1. **Spending report** from the ledgers, as `llmemo spending`. `summarize_spending`
    exists. Compare it with the latest `key-total` row, which `OpenRouter.record_key_total`
    writes, to show spending the call rows don't see.
 2. **Prune** (T3): remove entries and stored text that aren't in a set of entry IDs
-   collected by `on_entry_used` during a full, passing run.
+   collected by `on_entry_used` during a full, passing run. `Cache.remove()` deletes the
+   entries; prune adds deleting text and vector files no entry uses (old enough that no
+   writer is about to publish an entry that uses them, since text is written first).
+   Hash-only references have no file to delete.
 3. **Cost and latency report** (T4), from `Stats`.
 4. **Secret scan** in `Cache.verify()` (T5): report any known secret value found in the
    cache.

@@ -160,6 +160,39 @@ class UsageLimitReached(BackendError):
         self.limit_type = limit_type
 
 
+class InsufficientCredit(BackendError):
+    """The account can't pay for the call (kind `insufficient-credit`, spec §5.3), e.g.
+    OpenRouter's HTTP 402, or a Claude subscription that doesn't cover the model (#13).
+
+    Like `UsageLimitReached`, it's about the account, not the request, so it's never
+    saved, whatever `failures` is. Waiting doesn't help: add credits or switch models,
+    then rerun. Everything recorded so far replays from the cache. `message` is the
+    provider's message.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        http_status: int | None = None,
+        exit_code: int | None = None,
+    ) -> None:
+        super().__init__(
+            "insufficient-credit", message, http_status=http_status, exit_code=exit_code
+        )
+
+    def __str__(self) -> str:
+        return (
+            f"{self.kind}: {self.message} (llmemo saved nothing for this call. Add credits or"
+            " switch models, then rerun.)"
+        )
+
+
+# Failure kinds that are about the account, not the request. A writer never stores them
+# (spec §5.3), since a replay would block the call after the account is fixed.
+ACCOUNT_KINDS = frozenset({"usage-limit", "insufficient-credit"})
+
+
 def _utc_iso(t: datetime) -> str:
     """X3: UTC ISO 8601 with milliseconds and Z."""
     t = t.astimezone(UTC)

@@ -47,6 +47,10 @@ class Cache:
         """Every entry in the cache, lazily (#5). With `failures=True`, failure records
         (spec §5.3) are included too.
         """
+    def remove(self, entries: Iterable[Entry]) -> int:
+        """Delete these entries, error entries, and failure records, chosen from
+        `entries()` or `find()`, and return how many were deleted (T10).
+        """
     def verify(self) -> list[Problem]:
         """Check every file in the cache (T5) and return the problems found, each with
         its path. An empty list means the cache is sound.
@@ -83,7 +87,7 @@ class ClaudeCli:
     """
     def __init__(self, *, executable: str = 'claude', timeout_s: float | None = 600, billing: str | None = None) -> None: ...
     @staticmethod
-    def request(model: str, prompt: str | Sequence[str], *, system: str | Sequence[str], json_schema: Mapping[str, Any] | None = None, effort: str | None = None) -> dict[str, Any]:
+    def request(model: str, prompt: str | HashOnly | Sequence[str | HashOnly], *, system: str | HashOnly | Sequence[str | HashOnly], json_schema: Mapping[str, Any] | None = None, effort: str | None = None) -> dict[str, Any]:
         """A request (spec/backends.md §1.1). `model` is a full model ID such as
         `claude-haiku-5-5`. `system` replaces Claude Code's system prompt. `prompt` and
         `system` may be lists of strings, which are concatenated, so that long parts shared
@@ -149,6 +153,7 @@ class FileStore:
     def entry_exists(self, ref: EntryRef) -> bool: ...
     def publish_entry(self, ref: EntryRef, data: bytes) -> bool: ...
     def replace_entry(self, ref: EntryRef, data: bytes) -> None: ...
+    def remove_entry(self, ref: EntryRef) -> bool: ...
     def entry_refs(self, failures: bool) -> Iterator[EntryRef]:
         """Lists the prefix folders one at a time, so nothing holds the whole cache (S9)."""
     def read_blob(self, name: str, limit: int) -> bytes | None: ...
@@ -163,6 +168,25 @@ class FormatError(LlmemoError, ValueError):
     """A key or value breaks the format, or the cache is damaged (spec §8)."""
     code: str
     def __init__(self, code: str, message: str) -> None: ...
+
+class HashOnly:
+    """Marks a request value to be stored by its hash only (#14, spec §3.2 and §4.2)."""
+    def __init__(self, value: object) -> None: ...
+    @property
+    def sha256(self) -> str:
+        """The SHA-256 of the value's canonical JSON (spec §2), as lowercase hex."""
+    @property
+    def has_value(self) -> bool:
+        """False for one read back from the cache, which holds only the hash."""
+    @property
+    def value(self) -> object:
+        """The value. Raises `ValueError` if only the hash is known (`has_value` is False)."""
+
+class InsufficientCredit(BackendError):
+    """The account can't pay for the call (kind `insufficient-credit`, spec §5.3), e.g.
+    OpenRouter's HTTP 402, or a Claude subscription that doesn't cover the model (#13).
+    """
+    def __init__(self, message: str, *, http_status: int | None = None, exit_code: int | None = None) -> None: ...
 
 class Ledger:
     """Appends paid calls to `<root>/<branch>/<developer>.jsonl` (spec §10)."""
@@ -209,6 +233,7 @@ class MemoryStore:
     def entry_exists(self, ref: EntryRef) -> bool: ...
     def publish_entry(self, ref: EntryRef, data: bytes) -> bool: ...
     def replace_entry(self, ref: EntryRef, data: bytes) -> None: ...
+    def remove_entry(self, ref: EntryRef) -> bool: ...
     def entry_refs(self, failures: bool) -> Iterator[EntryRef]: ...
     def read_blob(self, name: str, limit: int) -> bytes | None: ...
     def write_blob(self, name: str, data: bytes) -> None: ...
@@ -329,6 +354,10 @@ class Store(Protocol):
     def replace_entry(self, ref: EntryRef, data: bytes) -> None:
         """Replace an entry atomically: for refresh (M3, S7) with the lock held, and for
         converting old caches.
+        """
+    def remove_entry(self, ref: EntryRef) -> bool:
+        """Delete an entry or failure record. False if it didn't exist. For an entry, the
+        caller holds its lock (§7.2).
         """
     def entry_refs(self, failures: bool) -> Iterator[EntryRef]:
         """Every entry, lazily, and every failure record too if `failures`."""

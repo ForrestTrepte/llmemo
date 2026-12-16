@@ -15,9 +15,9 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 from ._cache import Reply, Usage
-from ._errors import BackendError
+from ._errors import BackendError, InsufficientCredit
 from ._ledger import Ledger
-from ._stored import Vector
+from ._stored import Vector, without_hash_only
 
 BACKEND = "openrouter"
 ENDPOINTS = frozenset({"chat/completions", "embeddings"})
@@ -39,6 +39,13 @@ def _check(request: object) -> dict[str, Any]:
     if not isinstance(body, dict) or not isinstance(body.get("model"), str):
         raise ValueError("openrouter request: body must be an object with a model")
     return request
+
+
+def _http_error(message: str, status: int | None) -> BackendError:
+    """spec/backends.md §2.2: 402 means the account's credit doesn't cover the call (#13)."""
+    if status == 402:
+        return InsufficientCredit(message, http_status=status)
+    return BackendError("http", message, http_status=status)
 
 
 def _count(value: object) -> int | None:
@@ -73,6 +80,11 @@ class OpenRouter:
     default, or float32 with `embeddings_dtype="f32"`. The key never reaches a file: it is
     sent only in a header, and error messages are taken from the reply body with the key
     removed (E4).
+
+    When the account's credit is too low, a call raises `InsufficientCredit` and nothing
+    is saved. OpenRouter reserves credit for every request in flight, at the output price
+    times `max_tokens`, or the model's longest possible reply if `max_tokens` isn't set.
+    So set `max_tokens` when running several requests at once on a small balance.
     """
 
     def __init__(
@@ -111,6 +123,7 @@ class OpenRouter:
     # Calling ----------------------------------------------------------------------------
 
     def __call__(self, request: Any) -> Reply:
+        request = without_hash_only(request)  # called directly, not through a Cache (#14)
         _check(request)
         body = self._send("POST", request["endpoint"], request["body"])
         if request["endpoint"] == "embeddings":
@@ -166,7 +179,7 @@ class OpenRouter:
             except (OSError, ValueError):
                 detail = None
             message = f"HTTP {status} from OpenRouter" + (f": {detail}" if detail else "")
-            raise BackendError("http", message, http_status=status) from None
+            raise _http_error(message, status) from None
         except TimeoutError:
             raise BackendError("timeout", f"OpenRouter took over {self._timeout_s} s") from None
         except urllib.error.URLError as e:
@@ -186,10 +199,8 @@ class OpenRouter:
             error = out["error"]
             code = error.get("code") if isinstance(error, dict) else None
             detail = self._error_message(out, key) or "unknown error"
-            raise BackendError(
-                "http",
-                f"OpenRouter reported an error: {detail}",
-                http_status=code if type(code) is int else None,
+            raise _http_error(
+                f"OpenRouter reported an error: {detail}", code if type(code) is int else None
             )
         return out
 

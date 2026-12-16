@@ -1,0 +1,44 @@
+{
+  "contentSha256": "20574a4dc9d1f68397fa70336ea0245cc68e3d964e6e646aff4581eb45a4b58d",
+  "entryFormat": 3,
+  "entryId": "d7cc17a78f31227d802daba7fee0ba7baca8e01fdb50d5a5c13dfda1b4ae9e83",
+  "key": {
+    "attempt": 0,
+    "keyFormat": 1,
+    "label": "icon-embedding",
+    "request": {
+      "backend": "openrouter",
+      "body": {
+        "input": [
+          {
+            "content": [
+              {
+                "image_url": {
+                  "url": {
+                    "$llmemo.sha256": "5efbac4c4d9f4b8b9f0ef42d9fefa5d1620cb3a74fdb9dd4cdc89b748678cf13"
+                  }
+                },
+                "type": "image_url"
+              }
+            ]
+          }
+        ],
+        "model": "google/gemini-embedding-2"
+      },
+      "endpoint": "embeddings"
+    }
+  },
+  "meta": {
+    "recordedAt": "2026-11-20T22:15:00.000Z"
+  },
+  "reply": {
+    "data": [
+      {
+        "embedding": {
+          "$llmemo.f64": "c72a21ee29414d5488c45aa7bcb069b79e13bad6cedf16a1f518e3be4aef7435"
+        },
+        "index": 0
+      }
+    ]
+  }
+}

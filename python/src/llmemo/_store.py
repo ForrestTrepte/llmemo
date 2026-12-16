@@ -66,6 +66,10 @@ class Store(Protocol):
         """Replace an entry atomically: for refresh (M3, S7) with the lock held, and for
         converting old caches."""
 
+    def remove_entry(self, ref: EntryRef) -> bool:
+        """Delete an entry or failure record. False if it didn't exist. For an entry, the
+        caller holds its lock (§7.2)."""
+
     def entry_refs(self, failures: bool) -> Iterator[EntryRef]:
         """Every entry, lazily, and every failure record too if `failures`."""
 
@@ -119,6 +123,10 @@ class MemoryStore:
     def replace_entry(self, ref: EntryRef, data: bytes) -> None:
         with self._mutex:
             self._entries[ref] = data
+
+    def remove_entry(self, ref: EntryRef) -> bool:
+        with self._mutex:
+            return self._entries.pop(ref, None) is not None
 
     def entry_refs(self, failures: bool) -> Iterator[EntryRef]:
         with self._mutex:
@@ -286,6 +294,18 @@ class FileStore:
         tmp = self._write_tmp(path.parent, name, data)
         os.replace(tmp, path)  # §7.2: refresh is the one place a file is replaced
         self._remember(name, data)
+
+    @_no_paths("remove an entry")
+    def remove_entry(self, ref: EntryRef) -> bool:
+        hex_ = ref.key_hash.reveal_key_hash()  # key-hash-ok: entry files are named by it (§7.1)
+        name = entry_file_name(hex_, ref.failure_id)
+        if self._memory is not None:
+            self._memory.pop(name, None)
+        try:
+            self._path(name).unlink()
+        except FileNotFoundError:
+            return False
+        return True
 
     def entry_refs(self, failures: bool) -> Iterator[EntryRef]:
         """Lists the prefix folders one at a time, so nothing holds the whole cache (S9)."""
