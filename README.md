@@ -616,13 +616,6 @@ future `llmemo usage` command becomes `llmemo limits`, and it can delete the acc
 it saved before #13 with `Cache.remove()`. Entries it records with `HashOnly` can't be read
 by llmemo 0.4 or earlier.
 
-Possible follow-ups to this release:
-
-- A command-line form of `Cache.remove()`, e.g. `llmemo remove <cache> --http-status 402`.
-- A helper that marks every `image_url.url` in an OpenRouter request as `HashOnly`.
-- The rest of #13's extras: the OpenRouter balance in `InsufficientCredit`, and checking up
-  front whether the CLI's subscription covers a model.
-
 Then the maintenance tools, roughly in this order:
 
 1. **Spending report** from the ledgers, as `llmemo spending`. `summarize_spending`
