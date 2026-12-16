@@ -24,6 +24,7 @@ from llmemo import (
     BackendError,
     Cache,
     ClaudeCli,
+    InsufficientCredit,
     Ledger,
     MemoryStore,
     OpenRouter,
@@ -221,6 +222,48 @@ def test_usage_limit_without_reset_time(tmp_path: Path) -> None:
         cli(request())
     assert e.value.resets_at is None and e.value.limit_type is None
     assert "details" not in e.value.to_json()
+
+
+# What claude -p 2.1.332 printed for a model the Pro plan doesn't cover (claude-fable-5-2),
+# with its 5-hour window nearly empty (#13). Session IDs, timings, and statistics left out.
+NO_CREDITS = {
+    "type": "result",
+    "subtype": "success",
+    "is_error": True,
+    "num_turns": 1,
+    "total_cost_usd": 0,
+    "terminal_reason": "api_error",
+    "api_error_status": 429,
+    "api_error_code": "credits_required",
+    "api_error_type": "rate_limit_error",
+    "api_error": "model_requires_usage_credits",
+    "result": "You're out of usage credits. Switch to another model, or manage usage credits"
+    " at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.",
+}
+
+
+@pytest.mark.parametrize("failures", ["discard", "save", "replay"])
+def test_out_of_usage_credits(
+    tmp_path: Path, failures: Literal["discard", "save", "replay"]
+) -> None:
+    """A model the subscription doesn't cover is InsufficientCredit, never saved (#13)."""
+    store = MemoryStore()
+    body = f"print(json.dumps({NO_CREDITS!r})); sys.exit(1)\n"
+    cli = ClaudeCli(executable=fake_cli(tmp_path, body))
+    with pytest.raises(InsufficientCredit) as e:
+        Cache(store, mode="record", failures=failures).call(request(), cli)
+    assert (e.value.kind, e.value.http_status, e.value.exit_code) == ("insufficient-credit", 429, 1)
+    assert e.value.message == NO_CREDITS["result"]
+    assert "Add credits or switch models" in str(e.value)
+    assert not store._blobs and not store._entries
+
+
+@pytest.mark.parametrize("member", ["api_error", "api_error_code"])
+def test_out_of_usage_credits_from_either_member(tmp_path: Path, member: str) -> None:
+    error = {k: v for k, v in NO_CREDITS.items() if k != member}
+    cli = ClaudeCli(executable=fake_cli(tmp_path, f"print(json.dumps({error!r})); sys.exit(1)\n"))
+    with pytest.raises(InsufficientCredit):
+        cli(request())
 
 
 # Usage probes (#8, spec/backends.md §1.5) -------------------------------------------------
@@ -476,6 +519,24 @@ def test_openrouter_error_hides_key_and_user(server: Server, status: int) -> Non
     assert e.value.kind == "http" and e.value.http_status == 401
     assert FAKE_KEY not in str(e.value) and "user_123" not in str(e.value)
     assert "[key]" in e.value.message
+
+
+@pytest.mark.parametrize("status", [402, 200])
+def test_openrouter_out_of_credit(server: Server, status: int) -> None:
+    """HTTP 402 is InsufficientCredit, and nothing is saved even with failures="replay"."""
+    server.status = status
+    server.body = {
+        "error": {
+            "message": "This request requires more credits, or fewer max_tokens.",
+            "code": 402,
+        }
+    }
+    store = MemoryStore()
+    with pytest.raises(InsufficientCredit) as e:
+        Cache(store, mode="record", failures="replay").call(chat(), OpenRouter(base_url=server.url))
+    assert (e.value.kind, e.value.http_status) == ("insufficient-credit", 402)
+    assert "requires more credits" in e.value.message
+    assert not store._blobs and not store._entries
 
 
 def test_openrouter_network_error(monkeypatch: pytest.MonkeyPatch) -> None:

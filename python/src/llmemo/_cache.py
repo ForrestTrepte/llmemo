@@ -35,7 +35,7 @@ from ._entry import (
     new_entry_id,
     parse_entry,
 )
-from ._errors import BackendError, CacheMiss, FormatError, ReplayedError
+from ._errors import ACCOUNT_KINDS, BackendError, CacheMiss, FormatError, ReplayedError
 from ._ledger import Ledger
 from ._stats import SpendLimit, Stats
 from ._store import FileStore, Store, log
@@ -788,8 +788,9 @@ class Cache:
         replace: bool,
     ) -> None:
         """E5: no reply arrived. Save it only if asked to."""
-        if self._failures == "discard" or error.kind == "usage-limit":
-            # A usage limit is about the account, not the request (spec §5.3). With
+        if self._failures == "discard" or error.kind in ACCOUNT_KINDS:
+            # A usage limit or missing credit is about the account, not the request
+            # (spec §5.3, #13). With
             # nothing saved there's no entry ID, and the key hash is never logged (K11).
             self._log_line_info("failed", info, error.kind, None)
             return

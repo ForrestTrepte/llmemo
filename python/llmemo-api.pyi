@@ -164,6 +164,12 @@ class FormatError(LlmemoError, ValueError):
     code: str
     def __init__(self, code: str, message: str) -> None: ...
 
+class InsufficientCredit(BackendError):
+    """The account can't pay for the call (kind `insufficient-credit`, spec §5.3), e.g.
+    OpenRouter's HTTP 402, or a Claude subscription that doesn't cover the model (#13).
+    """
+    def __init__(self, message: str, *, http_status: int | None = None, exit_code: int | None = None) -> None: ...
+
 class Ledger:
     """Appends paid calls to `<root>/<branch>/<developer>.jsonl` (spec §10)."""
     def __init__(self, root: str | os.PathLike[str] | None = None, *, branch: str | None = None, developer: str | None = None, session: str | None = None, run: str | None = None) -> None: ...

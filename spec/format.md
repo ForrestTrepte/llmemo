@@ -326,7 +326,7 @@ The error object:
 
 | Member | Required | Value |
 |---|---|---|
-| `kind` | yes | A string. Backends should use one of `timeout`, `network`, `http`, `process`, `usage-limit`, `other`. Readers must accept any string |
+| `kind` | yes | A string. Backends should use one of `timeout`, `network`, `http`, `process`, `usage-limit`, `insufficient-credit`, `other`. Readers must accept any string |
 | `message` | yes | A string |
 | `httpStatus` | no | An integer HTTP status code |
 | `exitCode` | no | An integer process exit code |
@@ -341,6 +341,10 @@ Kind `usage-limit` means the account's usage limit refused the call (e.g. a subs
 stores it, as either a failure record or an error entry: replaying it would block the call
 after the limit resets. When the backend reports them, `details` is an object with
 `resetsAt` (a UTC timestamp, §5.4) and `limitType` (the backend's name for the limit).
+
+Kind `insufficient-credit` means the account can't pay for the call: its credit is too
+low, or its plan doesn't cover the model. Like `usage-limit`, it's about the account, so a
+writer never stores it. Waiting doesn't fix it; adding credits or switching models does.
 
 ### 5.4 Metadata
 

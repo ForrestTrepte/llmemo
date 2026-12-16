@@ -68,6 +68,13 @@ Things to know:
   `ClaudeCli` raises `UsageLimitReached` (a `BackendError`) with `resets_at`, a UTC
   `datetime`, or `None` if the CLI didn't say. It's never saved as a failure. Stop the run,
   and rerun after `resets_at`: everything recorded so far replays from the cache.
+- **Stop cleanly when the account can't pay.** OpenRouter's HTTP 402 (credit too low) and
+  `claude -p`'s "out of usage credits" (the plan doesn't cover the model, e.g. Fable on
+  Pro) raise `InsufficientCredit` (a `BackendError`), which is never saved either. Waiting
+  won't help: add credits or switch models, then rerun. OpenRouter reserves credit for
+  every request in flight at the output price times `max_tokens` (the model's longest
+  reply if it isn't set), so set `max_tokens` when running several calls on a small
+  balance.
 - **Measure a run against the subscription's limits** with
   `claude.record_usage(ledger, source="run my-run start")` before the run's first call,
   and again with `"… end"` in a `finally`. Each writes a reading of every limit window to
@@ -222,7 +229,8 @@ last commit that has it), and `[T]`, `[WS]`, and `[SC]` stand for Threshold, Wor
   saved for diagnosis or replayed on purpose, as WordSpace does with `.exception` and
   `.inject` files. A usage limit (e.g. a subscription's 5-hour limit) has its own error,
   with the reset time when the backend reports it, and is never saved, since it's about the
-  account rather than the request. `[CE 10] [T] [WS] [user]`
+  account rather than the request. So does an account that can't pay for the call (its
+  credit is too low, or its plan doesn't cover the model). `[CE 10] [T] [WS] [user]`
 - **E6. (later) Streaming.** A complete reply (text plus any tool call) can be replayed
   as a stream, so a cached chat feels the same as a live one. `[T]`
 
@@ -564,6 +572,8 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-12-02 | `subscription_rates()` (#11) pairs readings within a run by default, counts every `billing: subscription` call row between them (whichever run wrote it, not the probe's cost), and skips a window that reset (its `resetsAt` changed or its utilization fell) or was full. `percent_per_usd` is a ratio of sums (the spans' rates averaged by cost), kept within `percent_per_usd_min`..`_max`, the overlap of each span's ±1-point interval; no overlap is `consistent=False`. Pairs with no calls whose window rose by more than a point are counted as `unexplained` | Between runs, interactive use moves the windows too (4 points in 19 minutes in ConceptExpansion's ledger). The issue's ±1 point per span widened with every small run and went negative for the weekly window, while the overlap is a strict bound that narrows with data, and an empty one flags a limit change or unrecorded use |
 | 2026-12-02 | The package installs an `llmemo` command (also `python -m llmemo`), and its first subcommand is `llmemo limits` (#11), not `usage`. It takes several ledger folders, and prints a table or `--json` | ConceptExpansion wants the rate and what's left at a glance. "Usage" already means token counts and the probe, and a later `llmemo spending` can report API and subscription spending without overlapping. Several folders, since one account's calls can be recorded in several repos. This starts T7 |
 | 2026-12-02 | Version 0.4.0, tagged `v0.4.0` | It adds `subscription_rates()` and the `llmemo` command, and removes `convert_format_1()` |
+| 2026-12-16 | Issues #13 and #14 go into 0.5.0 on one branch, one commit each | The owner asked for both in the next release |
+| 2026-12-16 | An account that can't pay is failure kind `insufficient-credit`, raised as `InsufficientCredit` and never stored, like `usage-limit` (#13). OpenRouter's HTTP 402 is one. `ClaudeCli` detects the CLI's `api_error: "model_requires_usage_credits"` or `api_error_code: "credits_required"` (seen from CLI 2.1.332 for Fable on a Pro plan), not the message text. Its `str()` says to add credits or switch models. The balance isn't fetched on a 402 | Saved, they made a run use up its retries on the account's error and replay it after the account was fixed. Fetching the balance would add an HTTP call inside error handling, for a number the message usually implies |
 
 ## Open questions
 

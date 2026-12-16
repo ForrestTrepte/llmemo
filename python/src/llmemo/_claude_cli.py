@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from ._cache import Reply, Usage, default_recorded_by
-from ._errors import BackendError, UsageLimitReached, _utc_iso
+from ._errors import BackendError, InsufficientCredit, UsageLimitReached, _utc_iso
 from ._ledger import Ledger
 from ._stats import SpendLimit
 
@@ -524,12 +524,20 @@ class ClaudeCli:
                 exit_code=code,
             )
         if out.get("is_error") is True:
-            # E5: no reply arrived, e.g. an unknown model, an API error, or a usage limit.
+            # E5: no reply arrived, e.g. an unknown model, an API error, a usage limit, or
+            # a model the subscription doesn't cover.
             message = out.get("result")
             text = _short(message) if isinstance(message, str) else "claude -p reported an error"
             status = out.get("api_error_status")
             if out.get("api_error") == "usage_limit_reached":
                 raise _usage_limit(out, text, status if type(status) is int else None, code)
+            if (
+                out.get("api_error") == "model_requires_usage_credits"
+                or out.get("api_error_code") == "credits_required"
+            ):
+                raise InsufficientCredit(
+                    text, http_status=status if type(status) is int else None, exit_code=code
+                )
             if type(status) is int:
                 raise BackendError("http", text, http_status=status, exit_code=code)
             raise BackendError("process", text, exit_code=code)
