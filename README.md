@@ -93,6 +93,11 @@ Things to know:
 - **If the cache is damaged**, errors don't name the file, since file names are hashes of
   requests that may be private (K11). Run `cache.verify()`, which lists every damaged file
   with its path.
+- **Remove entries** with `cache.remove(...)`, passing entries from `cache.entries()`
+  chosen by whatever you like. For example, to stop saved failures from replaying (such as
+  account errors saved by 0.4.0, which are kind `http`):
+  `cache.remove(e for e in cache.entries(failures=True) if e.error and e.error.get("httpStatus") == 402)`.
+  Commit the deleted files.
 - **Parse and validate the reply every time.** llmemo stores the raw reply. A reply that
   arrived but is invalid is cached like any other (E5).
 
@@ -393,6 +398,9 @@ There is no default mode. The caller must choose one. `[user]`
 - **T9. (later) Maintain failure records:** delete saved failures once the call has
   succeeded, and mark failures that keep happening for replay (WordSpace's
   `maintain_exception_cache`). `[WS]`
+- **T10. Remove entries** chosen by the caller, including error entries and failure records,
+  e.g. account errors saved before they were recognized (#13), so the call is made again.
+  `[user]`
 
 ### Cross-language
 
@@ -572,8 +580,9 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-12-02 | `subscription_rates()` (#11) pairs readings within a run by default, counts every `billing: subscription` call row between them (whichever run wrote it, not the probe's cost), and skips a window that reset (its `resetsAt` changed or its utilization fell) or was full. `percent_per_usd` is a ratio of sums (the spans' rates averaged by cost), kept within `percent_per_usd_min`..`_max`, the overlap of each span's ±1-point interval; no overlap is `consistent=False`. Pairs with no calls whose window rose by more than a point are counted as `unexplained` | Between runs, interactive use moves the windows too (4 points in 19 minutes in ConceptExpansion's ledger). The issue's ±1 point per span widened with every small run and went negative for the weekly window, while the overlap is a strict bound that narrows with data, and an empty one flags a limit change or unrecorded use |
 | 2026-12-02 | The package installs an `llmemo` command (also `python -m llmemo`), and its first subcommand is `llmemo limits` (#11), not `usage`. It takes several ledger folders, and prints a table or `--json` | ConceptExpansion wants the rate and what's left at a glance. "Usage" already means token counts and the probe, and a later `llmemo spending` can report API and subscription spending without overlapping. Several folders, since one account's calls can be recorded in several repos. This starts T7 |
 | 2026-12-02 | Version 0.4.0, tagged `v0.4.0` | It adds `subscription_rates()` and the `llmemo` command, and removes `convert_format_1()` |
-| 2026-12-16 | Issues #13 and #14 go into 0.5.0 on one branch, one commit each | The owner asked for both in the next release |
+| 2026-12-16 | Issues #13 and #14, and a way to remove entries, go into 0.5.0 on one branch, one commit each | The owner asked for them in the next release |
 | 2026-12-16 | An account that can't pay is failure kind `insufficient-credit`, raised as `InsufficientCredit` and never stored, like `usage-limit` (#13). OpenRouter's HTTP 402 is one. `ClaudeCli` detects the CLI's `api_error: "model_requires_usage_credits"` or `api_error_code: "credits_required"` (seen from CLI 2.1.332 for Fable on a Pro plan), not the message text. Its `str()` says to add credits or switch models. The balance isn't fetched on a 402 | Saved, they made a run use up its retries on the account's error and replay it after the account was fixed. Fetching the balance would add an HTTP call inside error handling, for a number the message usually implies |
+| 2026-12-16 | `Cache.remove(entries)` (T10) deletes entries, error entries, and failure records that the caller chose from `entries()` or `find()`, and returns how many it deleted. An entry is removed under its lock, and only if its entry ID still matches, and a locked entry is skipped with a warning. Text and vector files stay | One general method, with selection left to the caller, since `entries()` already lists everything with no index. Deleting text files would need every other entry read (that's pruning, T3), and refreshed entries must survive a stale list |
 
 ## Open questions
 

@@ -522,6 +522,12 @@ duplicate call (S5).
 (§7.3), the writer writes a temporary file as above and then renames it over the entry,
 which replaces it atomically. The replacement has a new entry ID (§5.5).
 
+**Removing** an entry, error entry, or failure record deletes its file, after which its key
+misses. For an entry or error entry, the remover holds the entry's lock (§7.3) and first
+checks that the file still holds the entry it means to remove (by entry ID), so an entry
+refreshed meanwhile is kept. Failure records are never replaced, so they need no lock.
+Text and vector files are left in place, since other entries may use them.
+
 ### 7.3 Locks
 
 Locks keep parallel processes from paying for the same missing entry (S6). Within one

@@ -692,6 +692,76 @@ def test_entries_check_files(tmp_path: Path) -> None:
     assert e.value.code == "content-mismatch"
 
 
+# Removing entries -----------------------------------------------------------------------
+
+
+def test_remove_saved_failures(tmp_path: Path) -> None:
+    """Saved failures stop replaying once removed, and the call is made again."""
+    root = tmp_path / "c"
+    saving = Cache(root, mode="record", failures="save")
+    with pytest.raises(BackendError):
+        saving.call({"n": 1}, failing)
+    with pytest.raises(BackendError):
+        Cache(root, mode="record", failures="replay").call(REQUEST, failing)
+    saving.call({"n": 2}, Counter())
+    cache = Cache(root, mode="record", failures="replay")
+    with pytest.raises(ReplayedError):
+        cache.call(REQUEST, no_call)
+
+    removed = cache.remove(
+        e
+        for e in cache.entries(failures=True)
+        if e.error is not None and e.error.get("httpStatus") == 503
+    )
+    assert removed == 2  # the failure record and the error entry
+    assert [e.request for e in cache.entries(failures=True)] == [{"n": 2}]
+    assert cache.call(REQUEST, lambda r: "ok").reply == "ok"
+    assert cache.verify() == []
+
+
+def test_remove_any_entry() -> None:
+    store = MemoryStore()
+    cache = Cache(store, mode="record")
+    cache.call(REQUEST, Counter(), label="a")
+    cache.call(REQUEST, Counter(), label="b")
+    assert cache.remove(e for e in cache.entries() if e.label == "a") == 1
+    assert [e.label for e in cache.entries()] == ["b"]
+    assert not cache.contains(REQUEST, label="a")
+
+
+def test_remove_twice_removes_nothing(tmp_path: Path) -> None:
+    cache = Cache(FileStore(tmp_path / "c", memory=True), mode="record")
+    cache.call(REQUEST, Counter())
+    entries = list(cache.entries())
+    assert cache.remove(entries) == 1
+    assert cache.remove(entries) == 0
+    assert not cache.contains(REQUEST)
+    with pytest.raises(CacheMiss):  # the memory layer forgot it too
+        Cache(cache._store, mode="replay").call(REQUEST, no_call)
+
+
+def test_remove_keeps_an_entry_refreshed_since_it_was_listed() -> None:
+    store = MemoryStore()
+    cache = Cache(store, mode="record")
+    cache.call(REQUEST, lambda r: "old")
+    listed = list(cache.entries())
+    cache.call(REQUEST, lambda r: "new", refresh=True)
+    assert cache.remove(listed) == 0
+    assert [e.reply for e in cache.entries()] == ["new"]
+
+
+def test_remove_skips_an_entry_being_recorded(caplog: pytest.LogCaptureFixture) -> None:
+    store = MemoryStore()
+    cache = Cache(store, mode="record")
+    cache.call(REQUEST, Counter())
+    [entry] = cache.entries()
+    assert store.try_lock(key_hash_of(make_key(REQUEST)))
+    with caplog.at_level(logging.WARNING, "llmemo"):
+        assert cache.remove([entry]) == 0
+    assert any("being recorded" in m and entry.entry_id in m for m in caplog.messages)
+    assert cache.contains(REQUEST)
+
+
 # Entry IDs (K11, spec §5.5) --------------------------------------------------------------
 
 
