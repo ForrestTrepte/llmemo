@@ -2,12 +2,14 @@
 
 A record-and-replay cache for LLM calls, stored as plain files that are committed to git.
 
-**Status (2026-12-02): version 0.4.0 of the Python package is released** to the
+**Status (2026-12-16): version 0.5.0 of the Python package is released** to the
 [format spec](spec/README.md): keys and hashing, the stored form, file and memory stores,
 `call()`/`acall()`, record and replay modes, refresh, failures, stats, hooks, locking, the
 spending limit and spending ledger, random entry IDs (K11), listing, finding, and verifying
-entries, subscription usage readings (M8) and the rates computed from them
-(`llmemo limits`), and the built-in Claude CLI and OpenRouter backends (A10). It passes every shared test vector. Pruning (T3), the cost report (T4), and
+entries, removing chosen entries (T10), hash-only request values (K12), subscription usage
+readings (M8) and the rates computed from them (`llmemo limits`), and the built-in Claude
+CLI and OpenRouter backends (A10), which stop cleanly at a usage limit or when the account
+can't pay. It passes every shared test vector. Pruning (T3), the cost report (T4), and
 verify's secret scan (T5) aren't written yet. This README holds the project's goals and requirements. The first implementation will be a Python package, and its first
 user is [ConceptExpansion](https://github.com/ForrestTrepte/ConceptExpansion). A TypeScript
 package that reads and writes the same cache format may follow, in this same repository.
@@ -17,7 +19,7 @@ package that reads and writes the same cache format may follow, in this same rep
 Install the Python package from this repository. There's no PyPI release.
 
 ```
-uv add "llmemo @ git+https://github.com/ForrestTrepte/llmemo@v0.4.0#subdirectory=python"
+uv add "llmemo @ git+https://github.com/ForrestTrepte/llmemo@v0.5.0#subdirectory=python"
 ```
 
 Your `uv.lock` pins the exact commit. Change the tag in that command to upgrade. The package's
@@ -600,6 +602,7 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-12-16 | An entry whose key holds a hash-only value is `entryFormat` 3, and every other entry stays 2. Readers accept both, and a hash-only reference in a format 2 entry is `schema`. `keyFormat` stays 1 | Older readers refuse only the entries they can't read, with `unsupported-format` rather than reporting damage, and caches without hash-only values don't change by a byte. Old keys never hold the reference, so no key changes meaning |
 | 2026-12-16 | A request holding the reference object `{"$llmemo.sha256": h}` as plain data makes the same key as the hash-only value it names | The alternative, escaping caller names in the hashed form, would change the hash of existing keys with `$llmemo` names. The stored forms still differ, and a reader that only has the hash can build the key |
 | 2026-12-16 | `ClaudeCli.request` accepts a `HashOnly` string as `prompt`, `system`, or any part of either, but not a `HashOnly` of another type. Both built-in backends replace markers with their values when called directly, not only through a `Cache` | The CLI needs text, so another type would only fail at call time. A direct call is how a caller tests a request before caching it |
+| 2026-12-16 | Version 0.5.0, tagged `v0.5.0` | It adds `InsufficientCredit`, `Cache.remove()`, and `HashOnly`, whose entries are `entryFormat` 3 |
 
 ## Open questions
 
@@ -607,13 +610,11 @@ None right now.
 
 ## Next steps
 
-Branch `release-0.5` holds #13 (`InsufficientCredit`), `Cache.remove()` (T10), #14
-(`HashOnly`, `entryFormat` 3), and `HashOnly` parts in `ClaudeCli.request`, one commit
-each. To finish 0.5.0: add a release commit (see
-**Releasing**, and update the Status line), open the pull request, and after it merges,
-tag `v0.5.0`. ConceptExpansion runs on 0.3.0; when it upgrades, its docs' mention of a
-future `llmemo usage` command becomes `llmemo limits`, and it can remove the account
-errors it saved (`Cache.remove()`).
+0.5.0 adds `InsufficientCredit` (#13), `Cache.remove()` (T10), and `HashOnly` (#14, K12,
+`entryFormat` 3). ConceptExpansion runs on 0.3.0. When it upgrades: its docs' mention of a
+future `llmemo usage` command becomes `llmemo limits`, and it can delete the account errors
+it saved before #13 with `Cache.remove()`. Entries it records with `HashOnly` can't be read
+by llmemo 0.4 or earlier.
 
 Possible follow-ups to this release:
 
