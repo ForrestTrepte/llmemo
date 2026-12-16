@@ -100,7 +100,8 @@ Things to know:
   Commit the deleted files.
 - **Keep private inputs out of the cache** with `HashOnly(value)` anywhere in a request,
   e.g. a picture you may not publish:
-  `{"image_url": {"url": HashOnly(data_url)}}`. The backend gets the value, but the cache
+  `{"image_url": {"url": HashOnly(data_url)}}` for OpenRouter, or a `HashOnly(text)` part
+  of `ClaudeCli.request`'s `prompt` or `system`. The backend gets the value, but the cache
   stores only its SHA-256, so the reply can be committed without it. The same value hits;
   a different one misses. The hash hides the content, not whether a guessed value was
   used, so it doesn't protect short or guessable values. llmemo 0.4 and earlier refuse
@@ -598,6 +599,7 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-12-16 | `HashOnly(value)` marks a request value to be kept by hash only (K12, #14). The key hash and K10 compare treat it as `{"$llmemo.sha256": <SHA-256 of its canonical JSON>}`, unsalted, with no file. A key read back holds a `HashOnly` with `sha256` and no value (`value` raises), whose `repr` hides the hash. Backends get the value | A new reference kind alongside text and vectors. Hashing the canonical JSON covers any JSON value. A salt would stop clones from matching unless it were committed, and then it wouldn't hide anything. A read-back key still looks up its entry |
 | 2026-12-16 | An entry whose key holds a hash-only value is `entryFormat` 3, and every other entry stays 2. Readers accept both, and a hash-only reference in a format 2 entry is `schema`. `keyFormat` stays 1 | Older readers refuse only the entries they can't read, with `unsupported-format` rather than reporting damage, and caches without hash-only values don't change by a byte. Old keys never hold the reference, so no key changes meaning |
 | 2026-12-16 | A request holding the reference object `{"$llmemo.sha256": h}` as plain data makes the same key as the hash-only value it names | The alternative, escaping caller names in the hashed form, would change the hash of existing keys with `$llmemo` names. The stored forms still differ, and a reader that only has the hash can build the key |
+| 2026-12-16 | `ClaudeCli.request` accepts a `HashOnly` string as `prompt`, `system`, or any part of either, but not a `HashOnly` of another type. Both built-in backends replace markers with their values when called directly, not only through a `Cache` | The CLI needs text, so another type would only fail at call time. A direct call is how a caller tests a request before caching it |
 
 ## Open questions
 
@@ -605,8 +607,9 @@ None right now.
 
 ## Next steps
 
-Branch `release-0.5` holds #13 (`InsufficientCredit`), `Cache.remove()` (T10), and #14
-(`HashOnly`, `entryFormat` 3), one commit each. To finish 0.5.0: add a release commit (see
+Branch `release-0.5` holds #13 (`InsufficientCredit`), `Cache.remove()` (T10), #14
+(`HashOnly`, `entryFormat` 3), and `HashOnly` parts in `ClaudeCli.request`, one commit
+each. To finish 0.5.0: add a release commit (see
 **Releasing**, and update the Status line), open the pull request, and after it merges,
 tag `v0.5.0`. ConceptExpansion runs on 0.3.0; when it upgrades, its docs' mention of a
 future `llmemo usage` command becomes `llmemo limits`, and it can remove the account
@@ -615,8 +618,7 @@ errors it saved (`Cache.remove()`).
 Possible follow-ups to this release:
 
 - A command-line form of `Cache.remove()`, e.g. `llmemo remove <cache> --http-status 402`.
-- A helper that marks every `image_url.url` in an OpenRouter request as `HashOnly`, and
-  `HashOnly` parts in `ClaudeCli.request`, whose `prompt` and `system` accept only strings.
+- A helper that marks every `image_url.url` in an OpenRouter request as `HashOnly`.
 - The rest of #13's extras: the OpenRouter balance in `InsufficientCredit`, and checking up
   front whether the CLI's subscription covers a model.
 

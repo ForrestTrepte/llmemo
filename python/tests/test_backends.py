@@ -24,6 +24,7 @@ from llmemo import (
     BackendError,
     Cache,
     ClaudeCli,
+    HashOnly,
     InsufficientCredit,
     Ledger,
     MemoryStore,
@@ -144,6 +145,35 @@ def test_call_and_reply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     assert reply.billing == "subscription"
     monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-real-key")
     assert cli(request()).billing == "api"
+
+
+SECRET = "Licensed rules text, not to be published.\n" * 20
+
+
+def test_hash_only_prompt_parts(tmp_path: Path) -> None:
+    """HashOnly strings reach the CLI as text, but no cache file holds them (#14)."""
+    body = (
+        f"assert stdin == {'Rules: ' + SECRET + 'Now play.'!r}, stdin\n"
+        f"assert system == {SECRET!r}, system\n"
+        f"print(json.dumps({SUCCESS!r}))\n"
+    )
+    cli = ClaudeCli(executable=fake_cli(tmp_path, body))
+    req = ClaudeCli.request(
+        "claude-haiku-5-5", ["Rules: ", HashOnly(SECRET), "Now play."], system=HashOnly(SECRET)
+    )
+    root = tmp_path / "cache"
+    result = Cache(root, mode="record").call(req, cli)
+    assert result.reply["result"] == "hi"
+    files = [p for p in root.rglob("*") if p.is_file()]
+    assert not any(b"Licensed rules" in p.read_bytes() for p in files)
+    assert Cache(root, mode="replay").call(req, cli).cached
+    assert cli(req).value["result"] == "hi"  # a direct call gets the text too
+
+
+@pytest.mark.parametrize("bad", [HashOnly(7), [HashOnly(["a"])], [HashOnly("a"), 1]])
+def test_hash_only_prompt_must_be_text(bad: Any) -> None:
+    with pytest.raises(ValueError, match="HashOnly string"):
+        ClaudeCli.request("claude-haiku-5-5", bad, system="s")
 
 
 def test_async(tmp_path: Path) -> None:

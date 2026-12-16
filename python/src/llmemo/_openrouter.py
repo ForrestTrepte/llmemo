@@ -17,7 +17,7 @@ from typing import Any, Literal
 from ._cache import Reply, Usage
 from ._errors import BackendError, InsufficientCredit
 from ._ledger import Ledger
-from ._stored import Vector
+from ._stored import Vector, without_hash_only
 
 BACKEND = "openrouter"
 ENDPOINTS = frozenset({"chat/completions", "embeddings"})
@@ -123,6 +123,7 @@ class OpenRouter:
     # Calling ----------------------------------------------------------------------------
 
     def __call__(self, request: Any) -> Reply:
+        request = without_hash_only(request)  # called directly, not through a Cache (#14)
         _check(request)
         body = self._send("POST", request["endpoint"], request["body"])
         if request["endpoint"] == "embeddings":

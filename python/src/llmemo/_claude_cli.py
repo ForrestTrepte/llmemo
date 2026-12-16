@@ -24,6 +24,7 @@ from ._cache import Reply, Usage, default_recorded_by
 from ._errors import BackendError, InsufficientCredit, UsageLimitReached, _utc_iso
 from ._ledger import Ledger
 from ._stats import SpendLimit
+from ._stored import HashOnly, without_hash_only
 
 log = logging.getLogger("llmemo")
 
@@ -66,6 +67,14 @@ def _text(value: object, name: str) -> str:
     raise ValueError(f"claude-cli request: {name} must be a string or a list of strings")
 
 
+def _text_part(value: object) -> bool:
+    """A string, or a HashOnly string (#14). One read back from the cache has no value to
+    check, and can't be sent anyway."""
+    if isinstance(value, HashOnly):
+        return not value.has_value or isinstance(value.value, str)
+    return isinstance(value, str)
+
+
 def _check(request: object) -> dict[str, Any]:
     if not isinstance(request, dict):
         raise ValueError("a claude-cli request must be an object (see ClaudeCli.request)")
@@ -84,7 +93,12 @@ def _check(request: object) -> dict[str, Any]:
     for name in ("system", "prompt"):
         if name not in request:
             raise ValueError(f"claude-cli request: {name} is required")
-        _text(request[name], name)
+        value = request[name]
+        if not (_text_part(value) or (isinstance(value, list) and all(map(_text_part, value)))):
+            raise ValueError(
+                f"claude-cli request: {name} must be a string or a list of strings, where"
+                " any of them may be a HashOnly string"
+            )
     if "jsonSchema" in request and not isinstance(request["jsonSchema"], dict):
         raise ValueError("claude-cli request: jsonSchema must be an object")
     if "effort" in request and request["effort"] not in _EFFORTS:
@@ -324,9 +338,9 @@ class ClaudeCli:
     @staticmethod
     def request(
         model: str,
-        prompt: str | Sequence[str],
+        prompt: str | HashOnly | Sequence[str | HashOnly],
         *,
-        system: str | Sequence[str],
+        system: str | HashOnly | Sequence[str | HashOnly],
         json_schema: Mapping[str, Any] | None = None,
         effort: str | None = None,
     ) -> dict[str, Any]:
@@ -334,12 +348,16 @@ class ClaudeCli:
         `claude-haiku-5-5`. `system` replaces Claude Code's system prompt. `prompt` and
         `system` may be lists of strings, which are concatenated, so that long parts shared
         by many calls are stored once (S4). `json_schema` asks for structured output, which
-        the reply holds in `structured_output`."""
+        the reply holds in `structured_output`.
+
+        Any of these strings may be wrapped in `HashOnly`, e.g. a licensed document that
+        mustn't be published: the CLI gets the text, and the cache keeps only its hash (#14).
+        """
         out: dict[str, Any] = {
             "backend": BACKEND,
             "model": model,
-            "system": system if isinstance(system, str) else list(system),
-            "prompt": prompt if isinstance(prompt, str) else list(prompt),
+            "system": system if isinstance(system, str | HashOnly) else list(system),
+            "prompt": prompt if isinstance(prompt, str | HashOnly) else list(prompt),
         }
         if json_schema is not None:
             out["jsonSchema"] = dict(json_schema)
@@ -350,6 +368,7 @@ class ClaudeCli:
     # Calling ----------------------------------------------------------------------------
 
     def __call__(self, request: Any) -> Reply:
+        request = without_hash_only(request)  # called directly, not through a Cache
         args, stdin = self._prepare(request)
         with tempfile.TemporaryDirectory(prefix="llmemo-claude-") as cwd:
             self._write_system(cwd, request)
@@ -369,6 +388,7 @@ class ClaudeCli:
 
     async def acall(self, request: Any) -> Reply:
         """The async form, for `Cache.acall`."""
+        request = without_hash_only(request)
         args, stdin = self._prepare(request)
         with tempfile.TemporaryDirectory(prefix="llmemo-claude-") as cwd:
             self._write_system(cwd, request)

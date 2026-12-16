@@ -87,7 +87,7 @@ class ClaudeCli:
     """
     def __init__(self, *, executable: str = 'claude', timeout_s: float | None = 600, billing: str | None = None) -> None: ...
     @staticmethod
-    def request(model: str, prompt: str | Sequence[str], *, system: str | Sequence[str], json_schema: Mapping[str, Any] | None = None, effort: str | None = None) -> dict[str, Any]:
+    def request(model: str, prompt: str | HashOnly | Sequence[str | HashOnly], *, system: str | HashOnly | Sequence[str | HashOnly], json_schema: Mapping[str, Any] | None = None, effort: str | None = None) -> dict[str, Any]:
         """A request (spec/backends.md §1.1). `model` is a full model ID such as
         `claude-haiku-5-5`. `system` replaces Claude Code's system prompt. `prompt` and
         `system` may be lists of strings, which are concatenated, so that long parts shared

@@ -37,6 +37,10 @@ Arrays of strings let long parts that many calls share (e.g. reference documents
 stored once as text files (format.md §4, README S4). Each part is a separate string, so
 each one is stored separately.
 
+`system`, `prompt`, or any part of either may be a hash-only string (format.md §3.2), e.g.
+a licensed document. The key then holds only its hash, and the CLI gets the text. A
+hash-only value that isn't a string is rejected, since the CLI couldn't use it.
+
 ### 1.2 The call
 
 A backend runs the CLI like this, with `<model>` from the request:
@@ -167,6 +171,8 @@ OpenRouter's HTTP API at `https://openrouter.ai/api/v1`, with the key sent only 
 The body holds every setting that affects the reply (K2), such as `messages`,
 `temperature`, `max_tokens`, `provider` routing, and `dimensions`, under OpenRouter's own
 names. Long strings in it (e.g. messages) are stored once as text files (format.md §4).
+Any value in it may be hash-only (format.md §3.2), e.g. a picture's data URL, and is sent
+as the value itself.
 
 ### 2.2 Reply
 
