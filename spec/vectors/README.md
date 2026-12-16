@@ -21,6 +21,12 @@ An array of valid keys. Each case has:
 Test: build the envelope from `input`, and check that its canonical bytes equal
 `canonical` encoded as UTF-8 and that its hash equals `sha256`.
 
+In a `request`, an object of the form `{"$test.hashOnly": value}` is test notation for a
+value the caller marked hash-only (§3.2). Convert it to whatever your API uses to mark
+one. `canonical` is the envelope as hashed, with each such value as its
+`{"$llmemo.sha256": …}` reference. The same notation appears in the `key` of the other
+case files.
+
 ## invalid-keys.json
 
 Keys that must be rejected. Each case has an expected `error` code, and either:

@@ -98,6 +98,13 @@ Things to know:
   account errors saved by 0.4.0, which are kind `http`):
   `cache.remove(e for e in cache.entries(failures=True) if e.error and e.error.get("httpStatus") == 402)`.
   Commit the deleted files.
+- **Keep private inputs out of the cache** with `HashOnly(value)` anywhere in a request,
+  e.g. a picture you may not publish:
+  `{"image_url": {"url": HashOnly(data_url)}}`. The backend gets the value, but the cache
+  stores only its SHA-256, so the reply can be committed without it. The same value hits;
+  a different one misses. The hash hides the content, not whether a guessed value was
+  used, so it doesn't protect short or guessable values. llmemo 0.4 and earlier refuse
+  these entries (`entryFormat` 3).
 - **Parse and validate the reply every time.** llmemo stores the raw reply. A reply that
   arrived but is invalid is cached like any other (E5).
 
@@ -208,6 +215,11 @@ last commit that has it), and `[T]`, `[WS]`, and `[SC]` stand for Threshold, Wor
   either is a fingerprint: a published one lets anyone confirm a guess about a private
   request ([spec/format.md](spec/format.md) §5.5). An entry converted from the first
   format keeps the key hash it already had as its ID, until it's refreshed. `[user]`
+- **K12. Hash-only request values.** The caller can mark any value in a request to be
+  kept by its hash only. The backend gets the value, but no file in the cache holds it,
+  so a cache can be committed when its replies may be published but some inputs (e.g.
+  licensed pictures) may not. The same value still hits and a different one misses
+  ([spec/format.md](spec/format.md) §3.2). `[user]`
 
 ### Entries
 
@@ -583,6 +595,9 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-12-16 | Issues #13 and #14, and a way to remove entries, go into 0.5.0 on one branch, one commit each | The owner asked for them in the next release |
 | 2026-12-16 | An account that can't pay is failure kind `insufficient-credit`, raised as `InsufficientCredit` and never stored, like `usage-limit` (#13). OpenRouter's HTTP 402 is one. `ClaudeCli` detects the CLI's `api_error: "model_requires_usage_credits"` or `api_error_code: "credits_required"` (seen from CLI 2.1.332 for Fable on a Pro plan), not the message text. Its `str()` says to add credits or switch models. The balance isn't fetched on a 402 | Saved, they made a run use up its retries on the account's error and replay it after the account was fixed. Fetching the balance would add an HTTP call inside error handling, for a number the message usually implies |
 | 2026-12-16 | `Cache.remove(entries)` (T10) deletes entries, error entries, and failure records that the caller chose from `entries()` or `find()`, and returns how many it deleted. An entry is removed under its lock, and only if its entry ID still matches, and a locked entry is skipped with a warning. Text and vector files stay | One general method, with selection left to the caller, since `entries()` already lists everything with no index. Deleting text files would need every other entry read (that's pruning, T3), and refreshed entries must survive a stale list |
+| 2026-12-16 | `HashOnly(value)` marks a request value to be kept by hash only (K12, #14). The key hash and K10 compare treat it as `{"$llmemo.sha256": <SHA-256 of its canonical JSON>}`, unsalted, with no file. A key read back holds a `HashOnly` with `sha256` and no value (`value` raises), whose `repr` hides the hash. Backends get the value | A new reference kind alongside text and vectors. Hashing the canonical JSON covers any JSON value. A salt would stop clones from matching unless it were committed, and then it wouldn't hide anything. A read-back key still looks up its entry |
+| 2026-12-16 | An entry whose key holds a hash-only value is `entryFormat` 3, and every other entry stays 2. Readers accept both, and a hash-only reference in a format 2 entry is `schema`. `keyFormat` stays 1 | Older readers refuse only the entries they can't read, with `unsupported-format` rather than reporting damage, and caches without hash-only values don't change by a byte. Old keys never hold the reference, so no key changes meaning |
+| 2026-12-16 | A request holding the reference object `{"$llmemo.sha256": h}` as plain data makes the same key as the hash-only value it names | The alternative, escaping caller names in the hashed form, would change the hash of existing keys with `$llmemo` names. The stored forms still differ, and a reader that only has the hash can build the key |
 
 ## Open questions
 
@@ -590,15 +605,31 @@ None right now.
 
 ## Next steps
 
-0.4.0 adds `subscription_rates()` and `llmemo limits` (#11). ConceptExpansion runs on 0.3.0;
-when it upgrades, its docs' mention of a future `llmemo usage` command becomes `llmemo
-limits`. Next are the maintenance tools, roughly in this order:
+Branch `release-0.5` holds #13 (`InsufficientCredit`), `Cache.remove()` (T10), and #14
+(`HashOnly`, `entryFormat` 3), one commit each. To finish 0.5.0: add a release commit (see
+**Releasing**, and update the Status line), open the pull request, and after it merges,
+tag `v0.5.0`. ConceptExpansion runs on 0.3.0; when it upgrades, its docs' mention of a
+future `llmemo usage` command becomes `llmemo limits`, and it can remove the account
+errors it saved (`Cache.remove()`).
+
+Possible follow-ups to this release:
+
+- A command-line form of `Cache.remove()`, e.g. `llmemo remove <cache> --http-status 402`.
+- A helper that marks every `image_url.url` in an OpenRouter request as `HashOnly`, and
+  `HashOnly` parts in `ClaudeCli.request`, whose `prompt` and `system` accept only strings.
+- The rest of #13's extras: the OpenRouter balance in `InsufficientCredit`, and checking up
+  front whether the CLI's subscription covers a model.
+
+Then the maintenance tools, roughly in this order:
 
 1. **Spending report** from the ledgers, as `llmemo spending`. `summarize_spending`
    exists. Compare it with the latest `key-total` row, which `OpenRouter.record_key_total`
    writes, to show spending the call rows don't see.
 2. **Prune** (T3): remove entries and stored text that aren't in a set of entry IDs
-   collected by `on_entry_used` during a full, passing run.
+   collected by `on_entry_used` during a full, passing run. `Cache.remove()` deletes the
+   entries; prune adds deleting text and vector files no entry uses (old enough that no
+   writer is about to publish an entry that uses them, since text is written first).
+   Hash-only references have no file to delete.
 3. **Cost and latency report** (T4), from `Stats`.
 4. **Secret scan** in `Cache.verify()` (T5): report any known secret value found in the
    cache.

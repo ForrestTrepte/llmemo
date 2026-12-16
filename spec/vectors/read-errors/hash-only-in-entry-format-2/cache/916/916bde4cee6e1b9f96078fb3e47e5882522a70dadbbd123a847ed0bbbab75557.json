@@ -1,0 +1,34 @@
+{
+  "contentSha256": "2ac15ff55332d35a568dfd460abe670f9413730dda88e5a32daf93aae05475c8",
+  "entryFormat": 2,
+  "entryId": "c20389a74a6711dac7ce17a3f4032954309a55e198bc65201b4545bc8530b356",
+  "key": {
+    "attempt": 0,
+    "keyFormat": 1,
+    "request": {
+      "backend": "openrouter",
+      "body": {
+        "input": [
+          {
+            "content": [
+              {
+                "image_url": {
+                  "url": {
+                    "$llmemo.sha256": "5efbac4c4d9f4b8b9f0ef42d9fefa5d1620cb3a74fdb9dd4cdc89b748678cf13"
+                  }
+                },
+                "type": "image_url"
+              }
+            ]
+          }
+        ],
+        "model": "google/gemini-embedding-2"
+      },
+      "endpoint": "embeddings"
+    }
+  },
+  "meta": {
+    "recordedAt": "2026-11-20T22:15:00.000Z"
+  },
+  "reply": "Hi!"
+}

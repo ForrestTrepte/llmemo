@@ -24,6 +24,13 @@ const fail = (code, message) => {
   throw new FormatError(code, message);
 };
 
+// A request value kept by hash only (§3.2, §4.2).
+class HashOnly {
+  constructor(value) {
+    this.value = value;
+  }
+}
+
 class Vector {
   constructor(values, dtype) {
     this.values = values;
@@ -183,11 +190,30 @@ function makeKey({ attempt, request, label, variant }) {
     if (typeof part !== "string" || part === "") fail("invalid-key", `${name} must be a non-empty string`);
     env[name] = part;
   }
-  checkValue(env);
+  checkValue(hashed(env));
   return env;
 }
 
-const keyHash = (env) => sha256(canonicalBytes(env)); // §3.2: names files, never handed out
+// §3.2: the envelope as hashed and compared. A hash-only value becomes a reference to the
+// SHA-256 of its canonical JSON; the value itself must be plain JSON.
+const hashOnlyRef = (h) => ({ "$llmemo.sha256": sha256(canonicalBytes(h.value)) });
+function hashed(v) {
+  if (v instanceof HashOnly) return hashOnlyRef(v);
+  if (Array.isArray(v)) return v.map(hashed);
+  if (v !== null && typeof v === "object") {
+    const out = {};
+    for (const [k, item] of Object.entries(v)) {
+      Object.defineProperty(out, k, { value: hashed(item), enumerable: true, writable: true, configurable: true });
+    }
+    return out;
+  }
+  return v;
+}
+const holdsHashOnly = (v) =>
+  v instanceof HashOnly ||
+  (Array.isArray(v) ? v.some(holdsHashOnly) : v !== null && typeof v === "object" && Object.values(v).some(holdsHashOnly));
+
+const keyHash = (env) => sha256(canonicalBytes(hashed(env))); // §3.2: names files, never handed out
 
 // §4 -------------------------------------------------------------------------------
 
@@ -213,6 +239,7 @@ function vectorBytes(vec) {
 }
 
 function toStored(v, blobs, allowVectors) {
+  if (v instanceof HashOnly) return hashOnlyRef(v); // no file; writeTree passes only keys here
   if (v instanceof Vector) {
     if (!allowVectors) fail("invalid-value", "vector outside the reply");
     const data = vectorBytes(v);
@@ -275,12 +302,17 @@ function fromStored(v, where, root, limits) {
   const reserved = names.filter((k) => RESERVED.test(k));
   if (reserved.length) {
     const name = reserved[0];
-    if (names.length !== 1 || !(name in REF_KINDS)) fail("schema", `malformed reference ${names}`);
+    const hashOnly = name === "$llmemo.sha256";
+    if (names.length !== 1 || !(name in REF_KINDS || hashOnly)) fail("schema", `malformed reference ${names}`);
+    if (hashOnly && where !== "key") fail("schema", `hash-only reference in ${where}`);
     const ext = REF_KINDS[name];
-    if (ext !== "txt" && where !== "reply") fail("schema", `vector reference in ${where}`);
+    if (ext === "f64" || ext === "f32") {
+      if (where !== "reply") fail("schema", `vector reference in ${where}`);
+    }
     const h = v[name];
     if (typeof h !== "string" || !HEX64.test(h)) fail("schema", `bad reference ${h}`);
-    return root === null ? v : readBlob(root, h, ext, limits);
+    // A hash-only value has no file; it stays a reference, which is how it's compared.
+    return root === null || hashOnly ? v : readBlob(root, h, ext, limits);
   }
   const out = {};
   for (const k of names) {
@@ -321,7 +353,8 @@ function writeTree(env, meta, { entryId, reply, error, failureId }) {
     [".gitignore", Buffer.from(GITIGNORE)],
   ]);
   const blobs = new Map();
-  const entry = { entryFormat: 2, entryId, key: toStored(env, blobs, false), meta };
+  const entryFormat = holdsHashOnly(env) ? 3 : 2; // §9
+  const entry = { entryFormat, entryId, key: toStored(env, blobs, false), meta };
   const contentName = error !== undefined ? "error" : "reply";
   entry[contentName] = toStored(error !== undefined ? error : reply, blobs, contentName === "reply");
   entry.contentSha256 = sha256(canonicalBytes(entry[contentName]));
@@ -382,7 +415,7 @@ function readEntryFile(root, path, requested, limits) {
   const entry = parseFile(readFileSync(path));
   if (!isObject(entry)) fail("schema", "entry");
   if (!("entryFormat" in entry)) fail("schema", "no entryFormat");
-  if (entry.entryFormat !== 2) fail("unsupported-format", `entryFormat ${entry.entryFormat}`);
+  if (entry.entryFormat !== 2 && entry.entryFormat !== 3) fail("unsupported-format", `entryFormat ${entry.entryFormat}`);
   const hasReply = "reply" in entry;
   const hasError = "error" in entry;
   const contentName = hasReply ? "reply" : "error";
@@ -393,10 +426,13 @@ function readEntryFile(root, path, requested, limits) {
   checkMeta(entry.meta);
   fromStored(entry.key, "key", null, limits);
   fromStored(entry[contentName], contentName, null, limits);
+  const hasHashOnlyRef = (v) =>
+    Array.isArray(v) ? v.some(hasHashOnlyRef) : isObject(v) && ("$llmemo.sha256" in v || Object.values(v).some(hasHashOnlyRef));
+  if (entry.entryFormat === 2 && hasHashOnlyRef(entry.key)) fail("schema", "hash-only reference in entryFormat 2");
   if (sha256(canonicalBytes(entry[contentName])) !== entry.contentSha256) fail("content-mismatch", path);
   const key = fromStored(entry.key, "key", root, limits);
   checkKey(key);
-  if (canonical(key) !== canonical(requested)) fail("key-mismatch", path);
+  if (canonical(key) !== canonical(hashed(requested))) fail("key-mismatch", path);
   const content = fromStored(entry[contentName], contentName, root, limits);
   if (hasError) checkError(content);
   return { [contentName]: content, meta: entry.meta, entryId: entry.entryId };
@@ -540,15 +576,28 @@ function markVectors(v) {
   return v;
 }
 
+// Test notation: {"$test.hashOnly": value} marks a hash-only value in a key's request.
+function markHashOnly(v) {
+  if (Array.isArray(v)) return v.map(markHashOnly);
+  if (isObject(v)) {
+    const names = Object.keys(v);
+    if (names.length === 1 && names[0] === "$test.hashOnly") return new HashOnly(markHashOnly(v["$test.hashOnly"]));
+    return Object.fromEntries(names.map((k) => [k, markHashOnly(v[k])]));
+  }
+  return v;
+}
+const keyOf = (input) => makeKey({ ...input, request: markHashOnly(input.request) });
+
 for (const c of readJson(join(VECTORS, "keys.json"))) {
-  const env = makeKey(c.input);
-  check(`keys/${c.name} canonical`, canonical(env) === c.canonical, `\n  got  ${canonical(env)}\n  want ${c.canonical}`);
+  const env = keyOf(c.input);
+  const got = canonical(hashed(env));
+  check(`keys/${c.name} canonical`, got === c.canonical, `\n  got  ${got}\n  want ${c.canonical}`);
   check(`keys/${c.name} sha256`, keyHash(env) === c.sha256);
 }
 
 for (const c of readJson(join(VECTORS, "invalid-keys.json"))) {
   if (c.input) {
-    expectCode(`invalid-keys/${c.name}`, () => makeKey(c.input), c.error);
+    expectCode(`invalid-keys/${c.name}`, () => keyOf(c.input), c.error);
     continue;
   }
   let request;
@@ -565,7 +614,7 @@ for (const name of readdirSync(join(VECTORS, "entries")).sort()) guard(`entries/
   const dir = join(VECTORS, "entries", name);
   const c = readJson(join(dir, "case.json"));
   const cache = join(dir, "cache");
-  const env = makeKey(c.key);
+  const env = keyOf(c.key);
   check(`entries/${name} key hash`, keyHash(env) === c.keyHash);
   const tree = writeTree(env, c.meta, {
     entryId: c.entryId,
@@ -599,7 +648,7 @@ for (const kind of ["read-ok", "read-errors"]) {
   for (const name of readdirSync(join(VECTORS, kind)).sort()) guard(`${kind}/${name}`, () => {
     const dir = join(VECTORS, kind, name);
     const c = readJson(join(dir, "case.json"));
-    const env = makeKey(c.key);
+    const env = keyOf(c.key);
     check(`${kind}/${name} key hash`, keyHash(env) === c.keyHash);
     const limits = { ...defaultLimits, ...c.limits };
     const read = () => readEntry(join(dir, "cache"), env, limits);

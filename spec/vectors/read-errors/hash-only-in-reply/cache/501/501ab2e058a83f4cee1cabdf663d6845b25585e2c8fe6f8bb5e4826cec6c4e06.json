@@ -1,0 +1,19 @@
+{
+  "contentSha256": "be257cd1688faea6bfe8e093ac082a500ca96127f910b5ff901fd81a291369d3",
+  "entryFormat": 2,
+  "entryId": "e66559468a9690c5b9f3a0c268f6db7505fdc937655a1803c88e8352af48a6da",
+  "key": {
+    "attempt": 0,
+    "keyFormat": 1,
+    "request": {
+      "model": "anthropic/claude-haiku-4.5",
+      "prompt": "Say hi."
+    }
+  },
+  "meta": {
+    "recordedAt": "2026-11-20T22:15:00.000Z"
+  },
+  "reply": {
+    "$llmemo.sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+  }
+}

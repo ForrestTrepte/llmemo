@@ -39,7 +39,7 @@ from ._errors import ACCOUNT_KINDS, BackendError, CacheMiss, FormatError, Replay
 from ._ledger import Ledger
 from ._stats import SpendLimit, Stats
 from ._store import FileStore, Store, log
-from ._stored import Where, decode_blob, from_stored, refs, sha256_hex
+from ._stored import Where, decode_blob, from_stored, refs, sha256_hex, without_hash_only
 
 Mode = Literal["record", "replay"]
 Failures = Literal["discard", "save", "replay"]
@@ -366,7 +366,8 @@ class Cache:
         The key is `request` (any JSON value: every input that affects the reply, K2),
         with `label`, `variant`, and `attempt` (K3-K5). `tags` and `extra` are stored as
         metadata only (K6). `fn` returns a Reply or a bare JSON value; to have a failure
-        saved, it raises BackendError.
+        saved, it raises BackendError. A value wrapped in `HashOnly` is stored by its hash
+        only, and `fn` gets the value itself (#14).
 
         `refresh=True` calls the backend again and replaces the entry (M3, S7), at most
         once per key per Cache, so later calls in the same run hit the new entry. It's
@@ -392,7 +393,7 @@ class Cache:
                         return hit
                     started = self._before_call(info)
                     try:
-                        out = fn(info.request)
+                        out = fn(without_hash_only(info.request))  # #14
                     except BackendError as e:
                         self._save_failure(info, key, h, e, started, replace=fresh)
                         raise
@@ -436,7 +437,7 @@ class Cache:
                         return hit
                     started = self._before_call(info)
                     try:
-                        out = await fn(info.request)
+                        out = await fn(without_hash_only(info.request))
                     except BackendError as e:
                         self._save_failure(info, key, h, e, started, replace=fresh)
                         raise

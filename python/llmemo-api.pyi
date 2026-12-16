@@ -169,6 +169,19 @@ class FormatError(LlmemoError, ValueError):
     code: str
     def __init__(self, code: str, message: str) -> None: ...
 
+class HashOnly:
+    """Marks a request value to be stored by its hash only (#14, spec §3.2 and §4.2)."""
+    def __init__(self, value: object) -> None: ...
+    @property
+    def sha256(self) -> str:
+        """The SHA-256 of the value's canonical JSON (spec §2), as lowercase hex."""
+    @property
+    def has_value(self) -> bool:
+        """False for one read back from the cache, which holds only the hash."""
+    @property
+    def value(self) -> object:
+        """The value. Raises `ValueError` if only the hash is known (`has_value` is False)."""
+
 class InsufficientCredit(BackendError):
     """The account can't pay for the call (kind `insufficient-credit`, spec §5.3), e.g.
     OpenRouter's HTTP 402, or a Claude subscription that doesn't cover the model (#13).

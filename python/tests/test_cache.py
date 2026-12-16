@@ -762,6 +762,91 @@ def test_remove_skips_an_entry_being_recorded(caplog: pytest.LogCaptureFixture) 
     assert cache.contains(REQUEST)
 
 
+# Hash-only request values (#14) ----------------------------------------------------------
+
+PICTURE = "data:image/png;base64," + "iVBORw0KGgo" * 100  # stands in for private bytes
+
+
+def embedding_request(url: object) -> dict[str, Any]:
+    return {"model": "fake-embed", "input": [{"image_url": {"url": url}}]}
+
+
+def test_hash_only_value_never_reaches_a_file(tmp_path: Path) -> None:
+    from llmemo import HashOnly, Ledger
+
+    seen: list[Any] = []
+
+    def backend(request: Any) -> Reply:
+        seen.append(request)
+        return Reply({"embedding": Vector([0.5, 0.25])}, cost_usd=0.001)
+
+    def failing_once(request: Any) -> Any:
+        seen.append(request)
+        raise BackendError("http", "503", http_status=503)
+
+    root, spend = tmp_path / "c", tmp_path / "spend"
+    ledger = Ledger(spend, branch="main", developer="dev")
+    cache = Cache(root, mode="record", failures="save", ledger=ledger)
+    with pytest.raises(BackendError):
+        cache.call(embedding_request(HashOnly(PICTURE)), failing_once, label="icon")
+    result = cache.call(embedding_request(HashOnly(PICTURE)), backend, label="icon")
+    assert not result.cached
+    assert seen == [embedding_request(PICTURE)] * 2  # backends get the value itself
+
+    files = [p for p in [*root.rglob("*"), *spend.rglob("*")] if p.is_file()]
+    assert len([p for p in files if p.name.endswith(".failure.json")]) == 1
+    assert not any(b"iVBORw0KGgo" in p.read_bytes() for p in files)
+    assert not list(root.rglob("*.txt"))  # a long string, but no text file
+    [entry_file] = [p for p in root.rglob("*.json") if len(p.stem) == 64]
+    assert json.loads(entry_file.read_text())["entryFormat"] == 3
+
+    replay = Cache(root, mode="replay")
+    hit = replay.call(embedding_request(HashOnly(PICTURE)), no_call, label="icon")
+    assert hit.cached and hit.entry_id == result.entry_id
+    with pytest.raises(CacheMiss):
+        replay.call(embedding_request(HashOnly(PICTURE + "A")), no_call, label="icon")
+    with pytest.raises(CacheMiss):  # hashing the value isn't the same as sending it
+        replay.call(embedding_request(PICTURE), no_call, label="icon")
+    assert replay.verify() == []
+
+
+def test_hash_only_value_reads_back_as_its_hash() -> None:
+    from llmemo import HashOnly
+
+    store = MemoryStore()
+    marked = HashOnly({"pages": ["one", "two"]})
+    Cache(store, mode="record").call({"doc": marked}, lambda r: "summary")
+    [entry] = Cache(store, mode="replay").entries()
+    read = entry.request["doc"]
+    assert isinstance(read, HashOnly) and not read.has_value
+    assert read == marked and read.sha256 == marked.sha256
+    assert read.sha256 == sha256_hex(b'{"pages":["one","two"]}')  # canonical JSON
+    with pytest.raises(ValueError):
+        _ = read.value
+    assert "hidden" in repr(read) and read.sha256 not in repr(read)
+    assert marked.sha256 not in repr(marked) and marked.value == {"pages": ["one", "two"]}
+
+    # A key read back still finds its entry, but can't be sent to a backend.
+    replay = Cache(store, mode="replay")
+    assert replay.call(entry.request, no_call).reply == "summary"
+    with pytest.raises(ValueError):
+        Cache(store, mode="record").call(entry.request, no_call, variant="new")
+
+
+def test_hash_only_is_only_for_plain_values_in_keys() -> None:
+    from llmemo import HashOnly
+
+    with pytest.raises(FormatError) as e:
+        HashOnly({"a": HashOnly(1)})
+    assert e.value.code == "invalid-value"
+    with pytest.raises(FormatError):
+        HashOnly(datetime.date(2026, 1, 1))
+    cache = Cache(MemoryStore(), mode="record")
+    with pytest.raises(FormatError) as e:
+        cache.call({}, lambda r: {"x": HashOnly("reply")})
+    assert e.value.code == "invalid-value"
+
+
 # Entry IDs (K11, spec §5.5) --------------------------------------------------------------
 
 
