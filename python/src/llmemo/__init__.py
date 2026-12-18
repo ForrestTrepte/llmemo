@@ -39,6 +39,7 @@ from ._errors import (
 from ._ledger import Ledger, LedgerFile, Spending, read_ledgers, summarize_spending
 from ._limits import UsageRate, Within, subscription_rates
 from ._openrouter import OpenRouter
+from ._openrouter_batch import OpenRouterBatch
 from ._stats import SpendLimit, Stats, Totals
 from ._store import FileStore, MemoryStore, Store
 from ._stored import HashOnly, Vector
@@ -62,6 +63,7 @@ __all__ = [
     "MemoryStore",
     "Mode",
     "OpenRouter",
+    "OpenRouterBatch",
     "Problem",
     "ReplayedError",
     "Reply",

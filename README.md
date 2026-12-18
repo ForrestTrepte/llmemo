@@ -9,7 +9,7 @@ spending limit and spending ledger, random entry IDs (K11), listing, finding, an
 entries, removing chosen entries (T10), hash-only request values (K12), subscription usage
 readings (M8) and the rates computed from them (`llmemo limits`), and the built-in Claude
 CLI and OpenRouter backends (A10), which stop cleanly at a usage limit or when the account
-can't pay. It passes every shared test vector. Pruning (T3), the cost report (T4), and
+can't pay. Not yet released: `OpenRouterBatch`, OpenRouter's half-price Batch API (A11). It passes every shared test vector. Pruning (T3), the cost report (T4), and
 verify's secret scan (T5) aren't written yet. This README holds the project's goals and requirements. The first implementation will be a Python package, and its first
 user is [ConceptExpansion](https://github.com/ForrestTrepte/ConceptExpansion). A TypeScript
 package that reads and writes the same cache format may follow, in this same repository.
@@ -108,6 +108,17 @@ Things to know:
   a different one misses. The hash hides the content, not whether a guessed value was
   used, so it doesn't protect short or guessable values. llmemo 0.4 and earlier refuse
   these entries (`entryFormat` 3).
+- **Batch calls that can wait** with `OpenRouterBatch()` in place of `OpenRouter()`. It
+  takes the same requests, so its entries are the same as normal calls' and replay
+  through either. Each call is a batch of one, billed at about half price, and takes
+  minutes to hours (up to 96 on Google Vertex), so run many at once with
+  `await cache.acall(request, batch.acall)`. Not every model has a batch endpoint that
+  OpenRouter bills itself; `/models` lists those that do as `<model>:batch`, and some
+  need your own provider key. Base64 images (so `HashOnly` pictures), `stream`, web
+  search, and provider routing other than `only` and `allow_fallbacks` are refused before
+  sending. If the process stops, its batches still finish and are paid for. A rerun
+  within 30 days collects their replies instead of paying again: each call keeps a
+  gitignored `.pending.lock` record in the cache folder while its batch runs.
 - **Parse and validate the reply every time.** llmemo stores the raw reply. A reply that
   arrived but is invalid is cached like any other (E5).
 
@@ -384,6 +395,10 @@ There is no default mode. The caller must choose one. `[user]`
   - **OpenRouter:** its chat-completions HTTP API, with the key in an environment
     variable. This works with any model OpenRouter offers.
   `[CE 19] [T] [user]`
+- **A11. OpenRouter Batch API:** the OpenRouter backend's requests can be sent through
+  OpenRouter's Batch API, at about half the price per token, for calls whose replies can
+  wait hours. A batched call makes the same key and entry as a normal one, and only its
+  metadata says it was batched ([spec/backends.md](spec/backends.md) §3). (#16) `[user]`
 
 ### Tools for analysis and maintenance
 
@@ -469,7 +484,8 @@ committed cache `python/tests/cache/`: OpenRouter calls when `OPENROUTER_API_KEY
 and Claude CLI calls when `claude` is on the PATH outside CI (one small Haiku call on the
 subscription, plus one with an unknown model, which uses nothing). Otherwise it replays
 that cache, which is what CI does. The usage probe (M8) can't be replayed, so its live test
-runs only with `LLMEMO_LIVE_PROBE=1`, and adds a ledger row each time. `tests/test_examples.py` runs each script in
+runs only with `LLMEMO_LIVE_PROBE=1`, and adds a ledger row each time. A Batch API call
+(#16) takes minutes, so its test records only with `LLMEMO_LIVE_BATCH=1`, and otherwise replays. `tests/test_examples.py` runs each script in
 `python/examples/` in replay mode against its committed cache in `examples/cache/`. After
 changing an example, record its new entries with `LLMEMO_MODE=record` and commit them. Every live call in a run shares one $0.10
 `SpendLimit` (`tests/conftest.py`), and each call they pay for adds a row to this repo's
@@ -603,6 +619,11 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-12-16 | A request holding the reference object `{"$llmemo.sha256": h}` as plain data makes the same key as the hash-only value it names | The alternative, escaping caller names in the hashed form, would change the hash of existing keys with `$llmemo` names. The stored forms still differ, and a reader that only has the hash can build the key |
 | 2026-12-16 | `ClaudeCli.request` accepts a `HashOnly` string as `prompt`, `system`, or any part of either, but not a `HashOnly` of another type. Both built-in backends replace markers with their values when called directly, not only through a `Cache` | The CLI needs text, so another type would only fail at call time. A direct call is how a caller tests a request before caching it |
 | 2026-12-16 | Version 0.5.0, tagged `v0.5.0` | It adds `InsufficientCredit`, `Cache.remove()`, and `HashOnly`, whose entries are `entryFormat` 3 |
+| 2026-12-18 | `OpenRouterBatch` (#16, A11) is a subclass of `OpenRouter` that takes its requests unchanged, so a batched call and a normal call share a key and an entry. Being batched shows only as `meta.batchId` (also in ledger `call` rows, and `Reply.batch_id`), optional members that need no format version | The question asked is the same, so it's how the call was served, like `servedBy`. A `"mode": "batch"` request member would split the cache for no change in the reply |
+| 2026-12-18 | Each batched call is a batch of one request. No bundling for now | The Batch API's price is per token whatever the batch size. A batch of one keeps the cost exact (the batch's `usage.cost`) and the spending limit unchanged. Add bundling if OpenRouter's unpublished rate limits prove too low |
+| 2026-12-18 | Requests the Batch API refuses (`stream`, `data:` URLs, `input_audio`, web search, `provider` beyond `only`/`allow_fallbacks`, any `provider` for embeddings) raise `ValueError` before submitting. A body's `provider` moves to the batch's top level. `429` at submit waits `retry_s` and submits again; network errors, timeouts, `429`, and `5xx` while polling count as still running | Fail at once, not after a paid batch fails. A `provider` in a batch request's body doesn't route it. Once submitted, giving up would mean paying again on the rerun |
+| 2026-12-18 | A batched call that outlives its process resumes from a **pending record**, `<prefix>/<key hash>.pending.lock` (spec §7.4, backends.md §3.5), written by the holder of the entry's lock after submitting and removed when the call ends with a reply or a `BackendError`. Records older than 30 days, unreadable ones, and batches that answer 404/410 are submitted again. No `layoutFormat` change | A rerun would otherwise pay twice. The `.lock` suffix means every existing cache's `.gitignore` already ignores it, without rewriting `.gitignore` or the write vectors. Readers that don't know it never look at it |
+| 2026-12-18 | The Cache hands the backend its pending record through a private context variable (`current_pending()`), set while the backend runs. `call`, `acall`, and the backend signature don't change. `Store` gains `read_pending`, `write_pending`, and `remove_pending` | The issue expected the interface might have to grow; a context variable follows `asyncio` tasks and `asyncio.to_thread`, and every `Store` is llmemo's own (2026-11-30). A caller-written backend can't use it yet; make it public if one needs to |
 
 ## Open questions
 
@@ -615,6 +636,12 @@ None right now.
 future `llmemo usage` command becomes `llmemo limits`, and it can delete the account errors
 it saved before #13 with `Cache.remove()`. Entries it records with `HashOnly` can't be read
 by llmemo 0.4 or earlier.
+
+`OpenRouterBatch` (#16, A11, with resuming) isn't released yet. Once its pull request is
+merged, release it as 0.6.0. Watch for 429s at submit in its first real runs (logged as
+warnings), since OpenRouter doesn't publish its batch rate limits. If they're low, bundle calls into
+larger batches (`max_batch`, `linger_s`), which also needs the spending limit to check a
+batch's worst-case cost before submitting.
 
 Then the maintenance tools, roughly in this order:
 

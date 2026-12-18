@@ -161,6 +161,9 @@ class FileStore:
     def blob_names(self) -> Iterator[str]: ...
     def try_lock(self, key_hash: KeyHash) -> bool: ...
     def unlock(self, key_hash: KeyHash) -> None: ...
+    def read_pending(self, key_hash: KeyHash, limit: int) -> bytes | None: ...
+    def write_pending(self, key_hash: KeyHash, data: bytes) -> None: ...
+    def remove_pending(self, key_hash: KeyHash) -> None: ...
     def cleanup(self, older_than_s: float = 3600.0) -> int:
         """Delete temp files older than an hour, and abandoned locks (§7.3). Returns a count."""
 
@@ -240,6 +243,9 @@ class MemoryStore:
     def blob_names(self) -> Iterator[str]: ...
     def try_lock(self, key_hash: KeyHash) -> bool: ...
     def unlock(self, key_hash: KeyHash) -> None: ...
+    def read_pending(self, key_hash: KeyHash, limit: int) -> bytes | None: ...
+    def write_pending(self, key_hash: KeyHash, data: bytes) -> None: ...
+    def remove_pending(self, key_hash: KeyHash) -> None: ...
 
 Mode = Literal['record', 'replay']
 
@@ -268,6 +274,18 @@ class OpenRouter:
         key's total.
         """
 
+class OpenRouterBatch(OpenRouter):
+    """Sends `OpenRouter` requests through OpenRouter's Batch API (#16), which bills about
+    half the normal price per token. Replies take minutes, or up to 24 hours (96 on Google
+    Vertex), so use it for runs nobody waits on, e.g. evaluations.
+    """
+    def __init__(self, *, api_key_env: str = 'OPENROUTER_API_KEY', base_url: str = 'https://openrouter.ai/api/v1', timeout_s: float = 120, embeddings_dtype: Literal['f64', 'f32'] = 'f64', poll_s: float = 30, retry_s: float = 60) -> None: ...
+    def __call__(self, request: Any) -> Reply: ...
+    async def acall(self, request: Any) -> Reply:
+        """The async form, for `Cache.acall`. Each HTTP request runs in a worker thread,
+        and the waits between them don't hold one.
+        """
+
 @dataclass(frozen=True)
 class Problem:
     """One problem `Cache.verify()` found."""
@@ -291,6 +309,7 @@ class Reply:
     served_by: str | None = None
     tool_version: str | None = None
     billing: str | None = None
+    batch_id: str | None = None
 
 @dataclass(frozen=True)
 class Result:
@@ -370,6 +389,12 @@ class Store(Protocol):
     def try_lock(self, key_hash: KeyHash) -> bool:
         """Take the entry's lock without waiting. Takes over an abandoned lock (S6)."""
     def unlock(self, key_hash: KeyHash) -> None: ...
+    def read_pending(self, key_hash: KeyHash, limit: int) -> bytes | None:
+        """The entry's pending record (spec §7.4), or None."""
+    def write_pending(self, key_hash: KeyHash, data: bytes) -> None:
+        """Write or replace the entry's pending record, atomically."""
+    def remove_pending(self, key_hash: KeyHash) -> None:
+        """Remove the entry's pending record, if there is one."""
 
 @dataclass
 class Totals:

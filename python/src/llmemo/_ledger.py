@@ -68,6 +68,7 @@ _KINDS = {
             "variant": _str,
             "model": _str,
             "billing": _str,
+            "batchId": _str,
             "codeVersion": _str,
             "duplicate": lambda v: type(v) is bool,
         },
@@ -276,6 +277,7 @@ class Ledger:
         billing: str | None = None,
         code_version: str | None = None,
         duplicate: bool = False,
+        batch_id: str | None = None,
     ) -> None:
         """A `call` row. The Cache writes these for every backend call that reports a cost."""
         row: dict[str, Any] = {
@@ -293,6 +295,7 @@ class Ledger:
             "billing": billing,
             "codeVersion": code_version,
             "duplicate": True if duplicate else None,
+            "batchId": batch_id,
         }
         row.update({k: v for k, v in optional.items() if v is not None})
         self.append(row)

@@ -1213,6 +1213,7 @@ FULL_CALL_ROW = {
     "billing": "subscription",
     "codeVersion": "5203929-dirty",
     "duplicate": True,
+    "batchId": "batch_01kcq3vbd8e5w7y2t9h4m6n0pa",
 }
 KEY_TOTAL_ROW = {
     "ledgerFormat": 1,

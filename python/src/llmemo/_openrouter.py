@@ -161,7 +161,11 @@ class OpenRouter:
             raise RuntimeError(f"OpenRouter needs an API key in the {self._api_key_env} variable")
         return key
 
-    def _send(self, method: str, path: str, body: object) -> dict[str, Any]:
+    def _send(
+        self, method: str, path: str, body: object, *, error_member: bool = True
+    ) -> dict[str, Any]:
+        """The reply's JSON object. With `error_member`, a 200 reply that holds only an
+        `error` is a failure (spec §2.2); the Batch API's objects always have one."""
         key = self._key()
         req = urllib.request.Request(
             f"{self._base_url}/{path}",
@@ -194,7 +198,12 @@ class OpenRouter:
             raise BackendError("other", "OpenRouter's reply isn't JSON") from None
         if not isinstance(out, dict):
             raise BackendError("other", "OpenRouter's reply isn't a JSON object")
-        if "error" in out and "choices" not in out and "data" not in out:
+        if (
+            error_member
+            and out.get("error") is not None
+            and "choices" not in out
+            and "data" not in out
+        ):
             # An error reported with status 200, e.g. when the provider fails.
             error = out["error"]
             code = error.get("code") if isinstance(error, dict) else None

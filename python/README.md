@@ -20,6 +20,9 @@ recorded in `examples/cache/`:
 uv run python examples/quickstart.py
 ```
 
+`OpenRouterBatch` sends the same OpenRouter requests through OpenRouter's Batch API, at
+about half the price, for runs that can wait minutes or hours for each reply.
+
 Any other backend is a callable you write:
 
 ```python

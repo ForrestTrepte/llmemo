@@ -7,6 +7,8 @@ using the owner's subscription, so there are only two small Haiku calls, and one
 names an unknown model, so it uses nothing. Otherwise (CI) the caches run in replay mode,
 so these tests check that committed entries replay with no key, no CLI, and no network.
 The usage probe (#8) can't be replayed, so its test runs only with LLMEMO_LIVE_PROBE=1.
+A Batch API call (#16) takes minutes to record, so it records only with
+LLMEMO_LIVE_BATCH=1 (and the key), and otherwise replays.
 To re-record an entry, delete its files from tests/cache/ and run the tests in the
 codespace.
 """
@@ -25,6 +27,7 @@ from llmemo import (
     ClaudeCli,
     Ledger,
     OpenRouter,
+    OpenRouterBatch,
     ReplayedError,
     SpendLimit,
 )
@@ -35,6 +38,8 @@ KEY = os.environ.get("OPENROUTER_API_KEY")
 HAVE_CLAUDE = shutil.which("claude") is not None and not os.environ.get("CI")
 CHAT_MODEL = "meta-llama/llama-3.1-8b-instruct"  # among the cheapest on OpenRouter
 EMBEDDING_MODEL = "openai/text-embedding-3-small"
+# The cheapest model whose :batch endpoint OpenRouter bills itself (others need a provider key).
+BATCH_MODEL = "anthropic/claude-haiku-5.5"
 CLAUDE_MODEL = "claude-haiku-5-5"  # CLAUDE.md: the cheapest model for CLI tests
 
 openrouter = OpenRouter()
@@ -166,3 +171,24 @@ def test_claude_cli_usage_probe(spend_limit: SpendLimit, ledger: Ledger) -> None
     assert reading is not None, "the CLI reported no usage; is it logged in to a subscription?"
     assert reading.windows, "a subscription reports at least one window"
     assert all(w.utilization is None or 0 <= w.utilization <= 2 for w in reading.windows.values())
+
+
+def test_openrouter_batch(spend_limit: SpendLimit, ledger: Ledger) -> None:
+    """#16: one real batch of one, which replays through the normal backend too."""
+    live = KEY is not None and bool(os.environ.get("LLMEMO_LIVE_BATCH"))
+    cache = make_cache(spend_limit, ledger, live)
+    request = OpenRouter.chat_request(
+        {
+            "model": BATCH_MODEL,
+            "messages": [{"role": "user", "content": "Reply with the single word: hi"}],
+            "max_tokens": 5,
+            "temperature": 0,
+        }
+    )
+    result = cache.call(request, OpenRouterBatch(poll_s=15), label="live-batch")
+    assert isinstance(result.reply["choices"][0]["message"]["content"], str)
+    assert result.meta["batchId"]
+    assert 0 < result.meta["costUsd"] < 0.001
+    assert result.meta["billing"] == "api"
+    again = make_cache(spend_limit, ledger, False).call(request, openrouter, label="live-batch")
+    assert again.cached and again.entry_id == result.entry_id

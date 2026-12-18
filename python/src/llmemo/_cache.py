@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import os
 import secrets
 import subprocess
@@ -35,7 +36,15 @@ from ._entry import (
     new_entry_id,
     parse_entry,
 )
-from ._errors import ACCOUNT_KINDS, BackendError, CacheMiss, FormatError, ReplayedError
+from ._errors import (
+    ACCOUNT_KINDS,
+    BackendError,
+    CacheMiss,
+    FormatError,
+    LlmemoError,
+    ReplayedError,
+)
+from ._json import json_file_bytes, parse_json
 from ._ledger import Ledger
 from ._stats import SpendLimit, Stats
 from ._store import FileStore, Store, log
@@ -84,6 +93,54 @@ class Reply:
     tool_version: str | None = None
     billing: str | None = None
     """`"api"` (money spent) or `"subscription"` (`cost_usd` is an API-equivalent figure)."""
+    batch_id: str | None = None
+    """The provider's ID for the batch that answered, when the call went through a batch API."""
+
+
+_PENDING_LIMIT = 64 * 1024
+
+
+class _Pending:
+    """The pending record of the entry being recorded (spec §7.4), for a backend whose
+    call outlives its process, such as a batch (#16). Only the holder of the entry's lock
+    has one. The Cache removes it once the call ends with a reply or a `BackendError`."""
+
+    def __init__(self, store: Store, key_hash: KeyHash) -> None:
+        self._store = store
+        self._key_hash = key_hash
+        self.used = False
+
+    def read(self) -> dict[str, Any] | None:
+        """The record a stopped process left, or None (also when it can't be read)."""
+        try:
+            data = self._store.read_pending(self._key_hash, _PENDING_LIMIT)
+            value = None if data is None else parse_json(data)
+        except LlmemoError as e:  # FormatError, or an OSError without its path
+            log.warning("llmemo: ignored an unreadable pending record: %s", e)
+            return None
+        if value is not None:
+            self.used = True
+        return value if isinstance(value, dict) else None
+
+    def write(self, record: dict[str, Any]) -> None:
+        self.used = True
+        self._store.write_pending(self._key_hash, json_file_bytes(record))
+
+    def remove(self) -> None:
+        if self.used:
+            self._store.remove_pending(self._key_hash)
+
+
+# Set by Cache.call and Cache.acall while their backend runs. A context variable, so the
+# Cache's interface doesn't change, and it follows asyncio tasks and asyncio.to_thread.
+_current_pending: contextvars.ContextVar[_Pending | None] = contextvars.ContextVar(
+    "llmemo_pending", default=None
+)
+
+
+def current_pending() -> _Pending | None:
+    """The pending record of the call being recorded, for llmemo's own backends."""
+    return _current_pending.get()
 
 
 @dataclass(frozen=True)
@@ -392,12 +449,20 @@ class Cache:
                     if not fresh and (hit := self._hit(info, key, h)) is not None:
                         return hit
                     started = self._before_call(info)
+                    pending = _Pending(self._store, h)
+                    token = _current_pending.set(pending)
                     try:
                         out = fn(without_hash_only(info.request))  # #14
                     except BackendError as e:
+                        pending.remove()
                         self._save_failure(info, key, h, e, started, replace=fresh)
                         raise
-                    return self._finish(info, key, h, out, started, replace=fresh)
+                    finally:
+                        _current_pending.reset(token)
+                    try:
+                        return self._finish(info, key, h, out, started, replace=fresh)
+                    finally:
+                        pending.remove()
                 finally:
                     self._store.unlock(h)
             finally:
@@ -436,12 +501,20 @@ class Cache:
                     if not fresh and (hit := self._hit(info, key, h)) is not None:
                         return hit
                     started = self._before_call(info)
+                    pending = _Pending(self._store, h)
+                    token = _current_pending.set(pending)
                     try:
                         out = await fn(without_hash_only(info.request))
                     except BackendError as e:
+                        pending.remove()
                         self._save_failure(info, key, h, e, started, replace=fresh)
                         raise
-                    return self._finish(info, key, h, out, started, replace=fresh)
+                    finally:
+                        _current_pending.reset(token)
+                    try:
+                        return self._finish(info, key, h, out, started, replace=fresh)
+                    finally:
+                        pending.remove()
                 finally:
                     self._store.unlock(h)
             finally:
@@ -715,6 +788,7 @@ class Cache:
                 "servedBy": reply.served_by,
                 "toolVersion": reply.tool_version,
                 "billing": reply.billing,
+                "batchId": reply.batch_id,
             }
             meta.update({k: v for k, v in optional.items() if v is not None})
         if self._code_version is not None:
@@ -822,6 +896,7 @@ class Cache:
             billing=meta.get("billing"),
             code_version=meta.get("codeVersion"),
             duplicate=duplicate,
+            batch_id=meta.get("batchId"),
         )
 
     def _save_failure(

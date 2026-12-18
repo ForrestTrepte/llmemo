@@ -473,7 +473,7 @@ const ROW_OPTIONAL_COMMON = { session: isString, run: isString };
 const ROW_KINDS = {
   call: [
     { entryId: (x) => isString(x) && HEX64.test(x), attempt: isNonNegInt, costUsd: isNonNegNumber },
-    { label: isString, variant: isString, model: isString, billing: isString, codeVersion: isString, duplicate: (x) => typeof x === "boolean" },
+    { label: isString, variant: isString, model: isString, billing: isString, codeVersion: isString, duplicate: (x) => typeof x === "boolean", batchId: isString },
   ],
   "key-total": [
     { provider: isString, usageUsd: isNonNegNumber },
