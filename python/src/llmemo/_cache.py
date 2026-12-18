@@ -84,6 +84,8 @@ class Reply:
     tool_version: str | None = None
     billing: str | None = None
     """`"api"` (money spent) or `"subscription"` (`cost_usd` is an API-equivalent figure)."""
+    batch_id: str | None = None
+    """The provider's ID for the batch that answered, when the call went through a batch API."""
 
 
 @dataclass(frozen=True)
@@ -715,6 +717,7 @@ class Cache:
                 "servedBy": reply.served_by,
                 "toolVersion": reply.tool_version,
                 "billing": reply.billing,
+                "batchId": reply.batch_id,
             }
             meta.update({k: v for k, v in optional.items() if v is not None})
         if self._code_version is not None:
@@ -822,6 +825,7 @@ class Cache:
             billing=meta.get("billing"),
             code_version=meta.get("codeVersion"),
             duplicate=duplicate,
+            batch_id=meta.get("batchId"),
         )
 
     def _save_failure(

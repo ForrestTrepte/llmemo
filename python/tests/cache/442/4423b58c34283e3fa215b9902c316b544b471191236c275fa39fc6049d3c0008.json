@@ -1,0 +1,81 @@
+{
+  "contentSha256": "9fa9a463a522a58b5041a82c46a86a9a45ce5b2e256643475015a24d2229731b",
+  "entryFormat": 2,
+  "entryId": "3efdcf32df0c5e16d3e7039a6f6595171c9b4ccc767093ba4f78020789805409",
+  "key": {
+    "attempt": 0,
+    "keyFormat": 1,
+    "label": "live-batch",
+    "request": {
+      "backend": "openrouter",
+      "body": {
+        "max_tokens": 5,
+        "messages": [
+          {
+            "content": "Reply with the single word: hi",
+            "role": "user"
+          }
+        ],
+        "model": "anthropic/claude-haiku-5.5",
+        "temperature": 0
+      },
+      "endpoint": "chat/completions"
+    }
+  },
+  "meta": {
+    "batchId": "batch-1797555062-7LuMP0Mz2q2lPlwVHyQs",
+    "billing": "api",
+    "costUsd": 0.0000019,
+    "latencyMs": 454574,
+    "recordedAt": "2026-12-18T00:58:36.518Z",
+    "recordedBy": "llmemo-tests",
+    "servedBy": "Anthropic",
+    "servedModel": "anthropic/claude-haiku-5.5",
+    "usage": {
+      "cacheReadTokens": 0,
+      "cacheWriteTokens": 0,
+      "inputTokens": 18,
+      "outputTokens": 4,
+      "reasoningTokens": 0
+    }
+  },
+  "reply": {
+    "choices": [
+      {
+        "finish_reason": "stop",
+        "index": 0,
+        "logprobs": null,
+        "message": {
+          "content": "hi",
+          "reasoning": null,
+          "refusal": null,
+          "role": "assistant"
+        },
+        "native_finish_reason": "end_turn"
+      }
+    ],
+    "created": 1797555506,
+    "id": "gen-batch-1797555062-6f29aadef958f218ef25",
+    "model": "anthropic/claude-haiku-5.5",
+    "object": "chat.completion",
+    "provider": "Anthropic",
+    "service_tier": "batch",
+    "system_fingerprint": null,
+    "usage": {
+      "completion_tokens": 4,
+      "completion_tokens_details": {
+        "audio_tokens": 0,
+        "image_tokens": 0,
+        "reasoning_tokens": 0
+      },
+      "prompt_tokens": 18,
+      "prompt_tokens_details": {
+        "audio_tokens": 0,
+        "cache_write_tokens": 0,
+        "cached_tokens": 0,
+        "video_tokens": 0
+      },
+      "total_tokens": 22
+    }
+  }
+}

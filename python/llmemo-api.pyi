@@ -268,6 +268,18 @@ class OpenRouter:
         key's total.
         """
 
+class OpenRouterBatch(OpenRouter):
+    """Sends `OpenRouter` requests through OpenRouter's Batch API (#16), which bills about
+    half the normal price per token. Replies take minutes, or up to 24 hours (96 on Google
+    Vertex), so use it for runs nobody waits on, e.g. evaluations.
+    """
+    def __init__(self, *, api_key_env: str = 'OPENROUTER_API_KEY', base_url: str = 'https://openrouter.ai/api/v1', timeout_s: float = 120, embeddings_dtype: Literal['f64', 'f32'] = 'f64', poll_s: float = 30, retry_s: float = 60) -> None: ...
+    def __call__(self, request: Any) -> Reply: ...
+    async def acall(self, request: Any) -> Reply:
+        """The async form, for `Cache.acall`. Each HTTP request runs in a worker thread,
+        and the waits between them don't hold one.
+        """
+
 @dataclass(frozen=True)
 class Problem:
     """One problem `Cache.verify()` found."""
@@ -291,6 +303,7 @@ class Reply:
     served_by: str | None = None
     tool_version: str | None = None
     billing: str | None = None
+    batch_id: str | None = None
 
 @dataclass(frozen=True)
 class Result:

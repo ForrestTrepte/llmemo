@@ -65,9 +65,10 @@
         "model": "claude-haiku-4-5-20251001",
         "billing": "subscription",
         "codeVersion": "5203929-dirty",
-        "duplicate": true
+        "duplicate": true,
+        "batchId": "batch_01kcq3vbd8e5w7y2t9h4m6n0pa"
       },
-      "line": "{\"at\":\"2026-11-21T09:30:00.250Z\",\"attempt\":2,\"billing\":\"subscription\",\"by\":\"claude\",\"codeVersion\":\"5203929-dirty\",\"costUsd\":0.00000226,\"duplicate\":true,\"entryId\":\"501ab2e058a83f4cee1cabdf663d6845b25585e2c8fe6f8bb5e4826cec6c4e06\",\"kind\":\"call\",\"label\":\"clue-giver\",\"ledgerFormat\":1,\"model\":\"claude-haiku-4-5-20251001\",\"run\":\"20261121T093000000Z-1a2b3c4d\",\"session\":\"14179095-03d5-454c-8d63-04e678030780\",\"variant\":\"trial-3\"}\n"
+      "line": "{\"at\":\"2026-11-21T09:30:00.250Z\",\"attempt\":2,\"batchId\":\"batch_01kcq3vbd8e5w7y2t9h4m6n0pa\",\"billing\":\"subscription\",\"by\":\"claude\",\"codeVersion\":\"5203929-dirty\",\"costUsd\":0.00000226,\"duplicate\":true,\"entryId\":\"501ab2e058a83f4cee1cabdf663d6845b25585e2c8fe6f8bb5e4826cec6c4e06\",\"kind\":\"call\",\"label\":\"clue-giver\",\"ledgerFormat\":1,\"model\":\"claude-haiku-4-5-20251001\",\"run\":\"20261121T093000000Z-1a2b3c4d\",\"session\":\"14179095-03d5-454c-8d63-04e678030780\",\"variant\":\"trial-3\"}\n"
     },
     {
       "name": "key-total",

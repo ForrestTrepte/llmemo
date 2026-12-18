@@ -12,7 +12,7 @@ import logging
 import socket
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -29,6 +29,7 @@ from llmemo import (
     Ledger,
     MemoryStore,
     OpenRouter,
+    OpenRouterBatch,
     SpendLimit,
     SpendLimitExceeded,
     UsageLimitReached,
@@ -614,3 +615,296 @@ def test_openrouter_key_total(server: Server, tmp_path: Path) -> None:
     assert (row["kind"], row["provider"], row["usageUsd"]) == ("key-total", "openrouter", 1.5)
     assert "limitUsd" not in row and row["source"] == "test"
     assert server.seen[0][:2] == ("GET", "/api/v1/key")
+
+
+# OpenRouter Batch API (#16) ------------------------------------------------------------
+
+
+class BatchServer:
+    """A fake Batch API. `answers` maps (method, path) to a list of (status, body) replies,
+    used in turn; the last one repeats. A body may be a function of the submitted batch."""
+
+    def __init__(self) -> None:
+        self.answers: dict[tuple[str, str], list[tuple[int, Any]]] = {}
+        self.seen: list[tuple[str, str, Any]] = []
+        self.submitted: Any = None
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def _answer(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                body = json.loads(raw) if raw else None
+                outer.seen.append((self.command, self.path, body))
+                if self.command == "POST" and self.path.endswith("/batches"):
+                    outer.submitted = body
+                queue = outer.answers[(self.command, self.path.removeprefix("/api/v1"))]
+                status, answer = queue.pop(0) if len(queue) > 1 else queue[0]
+                if callable(answer):
+                    answer = answer(outer.submitted)
+                data = json.dumps(answer).encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            do_GET = do_POST = _answer
+
+            def log_message(self, *args: Any) -> None:
+                pass
+
+        self.httpd = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/api/v1"
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def backend(self) -> OpenRouterBatch:
+        return OpenRouterBatch(base_url=self.url, poll_s=0.01, retry_s=0.01)
+
+    def custom_id(self) -> str:
+        return str(self.submitted["requests"][0]["custom_id"])
+
+
+@pytest.fixture
+def batch_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[BatchServer]:
+    monkeypatch.setenv("OPENROUTER_API_KEY", FAKE_KEY)
+    s = BatchServer()
+    yield s
+    s.httpd.shutdown()
+
+
+CHAT_BODY = {
+    "choices": [{"message": {"content": "hi"}}],
+    "model": "x/y",
+    "provider": "P",
+    "usage": {"prompt_tokens": 3, "completion_tokens": 1, "cost": 2e-6},
+}
+
+
+def batch(status: str, **extra: Any) -> dict[str, Any]:
+    """A batch object as GET /batches/{id} returns it, with error null as OpenRouter sends."""
+    return {"id": "batch_1", "object": "batch", "status": status, "error": None, **extra}
+
+
+def completed(
+    body: Any = CHAT_BODY, code: int = 200, cost: float | None = 1e-6
+) -> Callable[[Any], Any]:
+    def answer(submitted: Any) -> Any:
+        row = {"custom_id": submitted["requests"][0]["custom_id"]}
+        row["response"] = {"status_code": code, "body": body}
+        usage = {"cost": cost} if cost is not None else None
+        return batch("completed", results=[row], usage=usage)
+
+    return answer
+
+
+def answer_batch(server: BatchServer, *polls: tuple[int, Any]) -> None:
+    server.answers[("POST", "/batches")] = [(202, batch("validating"))]
+    server.answers[("GET", "/batches/batch_1")] = list(polls)
+
+
+def test_batch_of_one(batch_server: BatchServer, tmp_path: Path) -> None:
+    """A call submits a batch of one, polls until it's done, and records the reply with the
+    batch's charge as its cost and the batch ID in the entry and the ledger."""
+    answer_batch(batch_server, (200, batch("in_progress")), (200, completed()))
+    ledger = Ledger(tmp_path, branch="main", developer="dev")
+    cache = Cache(MemoryStore(), mode="record", ledger=ledger)
+    request = OpenRouter.chat_request(
+        {"model": "x/y", "messages": [], "provider": {"only": ["p"], "allow_fallbacks": False}}
+    )
+    result = cache.call(request, batch_server.backend())
+    submitted = batch_server.submitted
+    assert list(submitted) == ["endpoint", "model", "provider", "requests"]  # requests last
+    assert submitted["endpoint"] == "/v1/chat/completions" and submitted["model"] == "x/y"
+    assert submitted["provider"] == {"only": ["p"], "allow_fallbacks": False}
+    assert submitted["requests"][0]["body"] == {"model": "x/y", "messages": []}
+    assert len(batch_server.custom_id()) == 16  # random, not the key hash (K11)
+    assert result.reply == CHAT_BODY
+    meta = result.meta
+    assert (meta["costUsd"], meta["batchId"], meta["billing"]) == (1e-6, "batch_1", "api")
+    assert (meta["servedModel"], meta["servedBy"]) == ("x/y", "P")
+    (row,) = parse_ledger(ledger.path.read_bytes())
+    check_row(row)
+    assert (row["batchId"], row["costUsd"]) == ("batch_1", 1e-6)
+
+
+def test_batch_shares_entries_with_openrouter(batch_server: BatchServer) -> None:
+    """A batched reply and a normal one make the same key, so either replays the other."""
+    answer_batch(batch_server, (200, completed()))
+    store = MemoryStore()
+    recorded = Cache(store, mode="record").call(chat(), batch_server.backend())
+    replayed = Cache(store, mode="replay").call(chat(), OpenRouter())
+    assert replayed.cached and replayed.entry_id == recorded.entry_id
+
+
+def test_batch_cost_from_row_when_batch_has_none(batch_server: BatchServer) -> None:
+    answer_batch(batch_server, (200, completed(cost=None)))
+    assert batch_server.backend()(chat()).cost_usd == 2e-6
+
+
+def test_batch_results_paged(batch_server: BatchServer) -> None:
+    """With no inline results, rows come from /results, page by page, in any order."""
+    answer_batch(batch_server, (200, batch("completed", results=None)))
+
+    def page(cursor: str | None, rows: list[Any], more: bool) -> Any:
+        return {"object": "list", "data": rows, "has_more": more, "next_cursor": cursor}
+
+    other = {"custom_id": "other", "response": {"status_code": 200, "body": {}}}
+    batch_server.answers[("GET", "/batches/batch_1/results")] = [
+        (200, lambda s: page("c/2", [other], True))
+    ]
+    batch_server.answers[("GET", "/batches/batch_1/results?cursor=c%2F2")] = [
+        (
+            200,
+            lambda s: page(
+                None,
+                [
+                    {
+                        "custom_id": s["requests"][0]["custom_id"],
+                        "response": {"status_code": 200, "body": CHAT_BODY},
+                    }
+                ],
+                False,
+            ),
+        )
+    ]
+    reply = batch_server.backend()(chat())
+    assert reply.value == CHAT_BODY and reply.batch_id == "batch_1"
+
+
+def test_batch_row_error(batch_server: BatchServer) -> None:
+    def answer(submitted: Any) -> Any:
+        row = {
+            "custom_id": submitted["requests"][0]["custom_id"],
+            "response": None,
+            "error": {"type": "invalid_request_error", "message": f"bad {FAKE_KEY}"},
+        }
+        return batch("completed", results=[row])
+
+    answer_batch(batch_server, (200, answer))
+    store = MemoryStore()
+    with pytest.raises(BackendError) as e:
+        Cache(store, mode="record").call(chat(), batch_server.backend())
+    assert e.value.kind == "http" and "bad [key]" in e.value.message
+    assert FAKE_KEY not in str(e.value)
+    assert not store._entries  # nothing arrived, so nothing is saved by default (E5)
+
+
+def test_batch_row_http_error(batch_server: BatchServer) -> None:
+    answer_batch(batch_server, (200, completed({"error": {"message": "no such model"}}, 400)))
+    with pytest.raises(BackendError) as e:
+        batch_server.backend()(chat())
+    assert (e.value.kind, e.value.http_status) == ("http", 400)
+    assert "no such model" in e.value.message
+
+
+@pytest.mark.parametrize("status", ["failed", "expired", "cancelled"])
+def test_batch_did_not_complete(batch_server: BatchServer, status: str) -> None:
+    answer_batch(batch_server, (200, {**batch(status), "error": {"message": "provider said no"}}))
+    with pytest.raises(BackendError) as e:
+        batch_server.backend()(chat())
+    assert e.value.kind == "other"
+    assert status in e.value.message and "provider said no" in e.value.message
+
+
+def test_batch_out_of_credit(batch_server: BatchServer) -> None:
+    batch_server.answers[("POST", "/batches")] = [
+        (402, {"error": {"message": "Insufficient credits", "code": 402}})
+    ]
+    store = MemoryStore()
+    with pytest.raises(InsufficientCredit):
+        Cache(store, mode="record", failures="replay").call(chat(), batch_server.backend())
+    assert not store._entries
+
+
+def test_batch_too_large(batch_server: BatchServer) -> None:
+    batch_server.answers[("POST", "/batches")] = [(413, {"error": {"message": "too large"}})]
+    with pytest.raises(BackendError) as e:
+        batch_server.backend()(chat())
+    assert e.value.http_status == 413
+
+
+def test_batch_rate_limited_then_submitted(
+    batch_server: BatchServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    """429 at submit waits and submits again; a failed poll (503) counts as still running."""
+    batch_server.answers[("POST", "/batches")] = [
+        (429, {"error": {"message": "too many batches"}}),
+        (202, batch("validating")),
+    ]
+    batch_server.answers[("GET", "/batches/batch_1")] = [
+        (503, {"error": {"message": "busy"}}),
+        (200, completed()),
+    ]
+    with caplog.at_level(logging.WARNING, logger="llmemo"):
+        assert batch_server.backend()(chat()).value == CHAT_BODY
+    posts = [s for s in batch_server.seen if s[0] == "POST"]
+    assert len(posts) == 2
+    assert "rate limits" in caplog.text
+
+
+def test_batch_async(batch_server: BatchServer) -> None:
+    answer_batch(batch_server, (200, batch("in_progress")), (200, completed()))
+    result = asyncio.run(
+        Cache(MemoryStore(), mode="record").acall(chat(), batch_server.backend().acall)
+    )
+    assert result.meta["batchId"] == "batch_1"
+
+
+def test_batch_embeddings(batch_server: BatchServer) -> None:
+    answer_batch(batch_server, (200, completed({"data": [{"embedding": [0.5, 0.25]}]})))
+    request = OpenRouter.embeddings_request({"model": "x/e", "input": ["a"]})
+    result = Cache(MemoryStore(), mode="record").call(request, batch_server.backend())
+    assert batch_server.submitted["endpoint"] == "/v1/embeddings"
+    assert result.reply["data"][0]["embedding"] == [0.5, 0.25]
+
+
+@pytest.mark.parametrize(
+    ("body", "endpoint", "match"),
+    [
+        ({"stream": True}, "chat/completions", "stream"),
+        ({"model": "x/y:online"}, "chat/completions", "online"),
+        ({"plugins": [{"id": "web"}]}, "chat/completions", "web plugin"),
+        ({"provider": {"order": ["a"]}}, "chat/completions", "order"),
+        ({"provider": {"only": ["a"]}}, "embeddings", "embeddings"),
+        (
+            {
+                "messages": [
+                    {
+                        "content": [
+                            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA"}}
+                        ]
+                    }
+                ]
+            },
+            "chat/completions",
+            "base64",
+        ),
+        (
+            {"messages": [{"content": [{"type": "input_audio", "input_audio": {"data": "AA"}}]}]},
+            "chat/completions",
+            "base64",
+        ),
+    ],
+)
+def test_batch_rejects_unsupported(
+    batch_server: BatchServer, body: dict[str, Any], endpoint: str, match: str
+) -> None:
+    request = {"backend": "openrouter", "endpoint": endpoint, "body": {"model": "x/y", **body}}
+    with pytest.raises(ValueError, match=match):
+        batch_server.backend()(request)
+    assert batch_server.seen == []  # refused before anything was sent
+
+
+def test_batch_hash_only_data_url_rejected(batch_server: BatchServer) -> None:
+    """A HashOnly picture is a data URL too, which the Batch API won't take."""
+    url = HashOnly("data:image/png;base64,AA")
+    request = OpenRouter.chat_request(
+        {"model": "x/y", "messages": [{"content": [{"image_url": {"url": url}}]}]}
+    )
+    with pytest.raises(ValueError, match="base64"):
+        Cache(MemoryStore(), mode="record").call(request, batch_server.backend())
+
+
+def test_batch_options_checked() -> None:
+    with pytest.raises(ValueError):
+        OpenRouterBatch(poll_s=0)

@@ -1,7 +1,7 @@
 # llmemo built-in backends
 
 llmemo works with any backend (README A1). It also ships two (A10): the Claude CLI and
-OpenRouter. This document defines the **request** each one takes, since the request is
+OpenRouter, which can also be called through its Batch API (A11). This document defines the **request** each one takes, since the request is
 the key's `request` member ([format.md](format.md) §3), and how each fills in the reply
 and metadata. A package in another language that follows it makes the same keys, so it
 can replay entries that the Python package recorded, and record entries Python can
@@ -211,3 +211,76 @@ if the caller asked for it. A base64 `embedding` is a string and is stored as on
 A `key-total` ledger row (format.md §10.2) comes from `GET /key`: `usageUsd` is
 `data.usage`, `limitUsd` is `data.limit` when that is a number, and `provider` is
 `openrouter`.
+
+## 3. OpenRouter Batch API
+
+OpenRouter's [Batch API](https://openrouter.ai/docs/guides/features/batch-api) answers the
+same requests as §2 at about half the price per token, with replies that arrive within
+hours instead of seconds. It isn't a separate backend in the key: it takes §2's requests
+unchanged, and a reply from it is stored exactly as §2.2 stores a normal reply. So a
+batched call and a normal call for the same request share one entry, and either replays
+the other. Being batched is recorded only in the metadata (§3.4), as how the call was
+served.
+
+### 3.1 Requests it refuses
+
+The Batch API refuses some bodies that the normal endpoints take, and it would refuse them
+only after the batch was accepted. A backend must refuse these before sending anything,
+with an error that is not a failure of the call (nothing is stored):
+
+- `stream` that is truthy,
+- a `model` ending in `:online`, or a `plugins` member with `id` `"web"` (web search),
+- a `provider` other than an object whose only members are `only` and
+  `allow_fallbacks`, and any `provider` for `embeddings`,
+- any string anywhere in the body that starts with `data:` (base64 images and files, which
+  most batch providers refuse), and any object whose `type` is `input_audio`.
+
+A hash-only value (format.md §3.2) is checked as the value it stands for, so a hash-only
+picture's data URL is refused too.
+
+### 3.2 The call
+
+Each call is a batch of one request:
+
+1. `POST /batches` with an object whose members are, in this order (OpenRouter reads it as
+   a stream and wants `requests` last): `endpoint` (`/v1/chat/completions` for
+   `chat/completions`, `/v1/embeddings` for `embeddings`), `model` (the body's `model`),
+   `provider` (the body's `provider`, when it has one), and `requests`, a list of one
+   object `{custom_id, body}`. `body` is the request's body without `provider`, since a
+   `provider` inside a batch request's body doesn't route it. `custom_id` must be random,
+   never the key hash (README K11), since it's sent to OpenRouter.
+   - `202`: the reply's `id` is the batch ID.
+   - `429` (rate limits on batches): wait and submit again. It's never a failure.
+   - `402`: `insufficient-credit`, as in §2.2.
+   - Any other error: as §2.2 says.
+2. `GET /batches/<id>` until `status` is `completed`, `failed`, `expired`, or `cancelled`.
+   A network error, a timeout, or HTTP `429` or `5xx` while polling means the batch is
+   still running, since submitting again would pay twice.
+3. If `results` is not a list, read `GET /batches/<id>/results`, following `next_cursor`
+   while `has_more` is true.
+
+Every batch object has an `error` member, usually `null`, so §2.2's rule for a status
+200 body with an `error` member doesn't apply to these replies.
+
+### 3.3 Reply
+
+- A batch whose status isn't `completed` is a failure of kind `other`, with the batch's
+  `error.message`.
+- The result row whose `custom_id` is the call's. None is a failure of kind `other`. A row
+  with an `error` and no `response` is kind `http`, with the row's `error.message`.
+- A row's `response` whose `status_code` isn't 200, or whose `body` isn't an object, is
+  kind `http`, with `httpStatus` set to `status_code` and the body's `error.message`.
+- Otherwise `response.body` is the reply, stored and described as §2.2 and §2.3 say.
+
+Every message is shortened and has the key removed as §2.2 says.
+
+### 3.4 Metadata
+
+As §2.3, except:
+
+| Member (format.md §5.4) | From |
+|---|---|
+| `costUsd` | The batch's `usage.cost`, which is what OpenRouter charged for the batch of one. If it's missing, the body's `usage.cost` |
+| `batchId` | The batch ID |
+
+The ledger's `call` row (format.md §10.2) gets the same `batchId`.

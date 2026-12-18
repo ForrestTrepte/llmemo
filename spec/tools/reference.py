@@ -709,6 +709,7 @@ _ROW_KINDS: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
             "billing": str,
             "codeVersion": str,
             "duplicate": bool,
+            "batchId": str,
         },
     ),
     "key-total": (

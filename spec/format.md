@@ -389,6 +389,7 @@ writer never stores it. Waiting doesn't fix it; adding credits or switching mode
 | `servedBy` | The provider or host that answered, e.g. an OpenRouter provider name |
 | `toolVersion` | The backend's tool or CLI version, e.g. `claude 2.1.3` |
 | `billing` | How the call was paid for: `api` (money spent) or `subscription` (counted against a plan's usage limits, so `costUsd` is an API-equivalent figure). Readers must accept any string |
+| `batchId` | The provider's ID for the batch that answered, when the call was sent through a batch API ([backends.md](backends.md) §3). The reply is the same as a normal call's, so the key is too |
 | `codeVersion` | The caller's code version, `<commit>` or `<commit>-dirty` |
 | `tags` | An object whose values are all strings, defined by the caller (e.g. `run`, `game`, `role`) |
 | `extra` | Any JSON object: values the caller passed outside the key (K6), such as a timeout |
@@ -724,6 +725,7 @@ not the reply was recorded: the money was spent either way. Its other members:
 | `billing` | no | As `meta.billing` |
 | `codeVersion` | no | As `meta.codeVersion` |
 | `duplicate` | no | `true` when another writer recorded the same entry first, so this call's reply was discarded (§7.2) |
+| `batchId` | no | As `meta.batchId` |
 
 Rows written before `entryFormat` 2 hold the call's key hash as `entryId`, which is what
 format 1 used as the entry ID. A converted entry keeps it as its `entryId` (§5.5), so
