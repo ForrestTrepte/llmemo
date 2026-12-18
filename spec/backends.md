@@ -251,6 +251,7 @@ Each call is a batch of one request:
    never the key hash (README K11), since it's sent to OpenRouter.
    - `202`: the reply's `id` is the batch ID.
    - `429` (rate limits on batches): wait and submit again. It's never a failure.
+   - Before submitting, a resumable pending record replaces this step (§3.5).
    - `402`: `insufficient-credit`, as in §2.2.
    - Any other error: as §2.2 says.
 2. `GET /batches/<id>` until `status` is `completed`, `failed`, `expired`, or `cancelled`.
@@ -284,3 +285,25 @@ As §2.3, except:
 | `batchId` | The batch ID |
 
 The ledger's `call` row (format.md §10.2) gets the same `batchId`.
+
+### 3.5 Resuming
+
+A batch keeps running, and is paid for, after the process that submitted it stops. So
+when a cache records the call, the backend keeps a pending record (format.md §7.4) while
+the batch runs. It's an object with these members:
+
+| Member | Value |
+|---|---|
+| `backend` | `"openrouter-batch"` |
+| `batchId` | The batch ID |
+| `customId` | The `custom_id` of the call's row |
+| `submittedAt` | When the batch was submitted, a timestamp as `meta.recordedAt` |
+
+- After a `202` from `POST /batches` (§3.2), the backend writes the record.
+- Before submitting, the backend reads the record. If it has all four members as strings
+  and `submittedAt` is less than 30 days ago (OpenRouter keeps results that long), the
+  backend polls that batch (step 2), matching its row by `customId`, instead of
+  submitting.
+- If polling a resumed batch returns `404` or `410`, the batch is gone. The backend
+  submits the call again and writes a new record.
+- Called directly rather than through a cache, the backend has no record to keep.

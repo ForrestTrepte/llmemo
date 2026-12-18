@@ -91,6 +91,15 @@ class Store(Protocol):
 
     def unlock(self, key_hash: KeyHash) -> None: ...
 
+    def read_pending(self, key_hash: KeyHash, limit: int) -> bytes | None:
+        """The entry's pending record (spec §7.4), or None."""
+
+    def write_pending(self, key_hash: KeyHash, data: bytes) -> None:
+        """Write or replace the entry's pending record, atomically."""
+
+    def remove_pending(self, key_hash: KeyHash) -> None:
+        """Remove the entry's pending record, if there is one."""
+
 
 _BLOB_NAME = re.compile(r"[0-9a-f]{64}\.(?:txt|f64|f32)")
 
@@ -102,6 +111,7 @@ class MemoryStore:
         self._entries: dict[EntryRef, bytes] = {}
         self._blobs: dict[str, bytes] = {}
         self._locks: set[KeyHash] = set()
+        self._pending: dict[KeyHash, bytes] = {}
         self._mutex = threading.Lock()
 
     def open(self, create: bool) -> None:
@@ -155,6 +165,17 @@ class MemoryStore:
     def unlock(self, key_hash: KeyHash) -> None:
         with self._mutex:
             self._locks.discard(key_hash)
+
+    def read_pending(self, key_hash: KeyHash, limit: int) -> bytes | None:
+        return _within(self._pending.get(key_hash), limit)
+
+    def write_pending(self, key_hash: KeyHash, data: bytes) -> None:
+        with self._mutex:
+            self._pending[key_hash] = data
+
+    def remove_pending(self, key_hash: KeyHash) -> None:
+        with self._mutex:
+            self._pending.pop(key_hash, None)
 
 
 def _within(data: bytes | None, limit: int) -> bytes | None:
@@ -482,6 +503,34 @@ class FileStore:
                         os.utime(self._path(f"{hex_}.lock"))
             self._refresher = None
 
+    # Pending records (spec §7.4) --------------------------------------------------------
+
+    def _pending_name(self, key_hash: KeyHash) -> str:
+        hex_ = key_hash.reveal_key_hash()  # key-hash-ok: pending records are named by it (§7.4)
+        return f"{hex_}.pending.lock"
+
+    @_no_paths("read a pending record")
+    def read_pending(self, key_hash: KeyHash, limit: int) -> bytes | None:
+        try:
+            return _read_limited(self._path(self._pending_name(key_hash)), limit)
+        except FileNotFoundError:
+            return None
+
+    @_no_paths("write a pending record")
+    def write_pending(self, key_hash: KeyHash, data: bytes) -> None:
+        name = self._pending_name(key_hash)
+        path = self._path(name)
+        # Only the holder of the entry's lock writes it, so replacing is safe (§7.4).
+        tmp = self._write_tmp(path.parent, name, data)
+        try:
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    @_no_paths("remove a pending record")
+    def remove_pending(self, key_hash: KeyHash) -> None:
+        self._path(self._pending_name(key_hash)).unlink(missing_ok=True)
+
     # Maintenance ------------------------------------------------------------------------
 
     def _unlisted_files(self) -> list[tuple[str, str, str]]:
@@ -502,6 +551,8 @@ class FileStore:
                 rel = f"{path.name}/{file.name}"
                 if not file.name.startswith(path.name):
                     out.append((rel, "unexpected-file", "in the wrong prefix folder"))
+                elif _pending.fullmatch(file.name):
+                    continue  # a call that was sent and not yet answered (§7.4)
                 elif _lock.fullmatch(file.name):
                     out.append((rel, "leftover-lock", "a lock; is something recording now?"))
                 elif _temp.fullmatch(file.name):
@@ -519,8 +570,8 @@ class FileStore:
         removed = 0
         now = time.time()
         for path in self._root.glob("[0-9a-f][0-9a-f][0-9a-f]/*"):
-            if path.suffix not in (".tmp", ".lock"):
-                continue
+            if path.suffix not in (".tmp", ".lock") or _pending.fullmatch(path.name):
+                continue  # a pending record outlives the process that wrote it (§7.4)
             limit = older_than_s if path.suffix == ".tmp" else self._lock_stale_s
             with contextlib.suppress(FileNotFoundError):
                 if now - path.stat().st_mtime > limit:
@@ -532,6 +583,7 @@ class FileStore:
 _prefix = re.compile(r"[0-9a-f]{3}")
 _entry = re.compile(r"([0-9a-f]{64})(?:\.(\d{8}T\d{9}Z-[0-9a-f]{8})\.failure)?\.json")
 _lock = re.compile(r"[0-9a-f]{64}\.lock")
+_pending = re.compile(r"[0-9a-f]{64}\.pending\.lock")
 _temp = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{16}\.tmp")
 _root_temp = re.compile(r"llmemo\.[0-9a-f]{16}\.tmp")
 _ROOT_FILES = frozenset({"llmemo.json", ".gitattributes", ".gitignore"})

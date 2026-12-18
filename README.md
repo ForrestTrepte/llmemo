@@ -9,8 +9,7 @@ spending limit and spending ledger, random entry IDs (K11), listing, finding, an
 entries, removing chosen entries (T10), hash-only request values (K12), subscription usage
 readings (M8) and the rates computed from them (`llmemo limits`), and the built-in Claude
 CLI and OpenRouter backends (A10), which stop cleanly at a usage limit or when the account
-can't pay. Unreleased on `main`: `OpenRouterBatch`, OpenRouter's half-price Batch API
-(A11). It passes every shared test vector. Pruning (T3), the cost report (T4), and
+can't pay. Not yet released: `OpenRouterBatch`, OpenRouter's half-price Batch API (A11). It passes every shared test vector. Pruning (T3), the cost report (T4), and
 verify's secret scan (T5) aren't written yet. This README holds the project's goals and requirements. The first implementation will be a Python package, and its first
 user is [ConceptExpansion](https://github.com/ForrestTrepte/ConceptExpansion). A TypeScript
 package that reads and writes the same cache format may follow, in this same repository.
@@ -117,8 +116,9 @@ Things to know:
   OpenRouter bills itself; `/models` lists those that do as `<model>:batch`, and some
   need your own provider key. Base64 images (so `HashOnly` pictures), `stream`, web
   search, and provider routing other than `only` and `allow_fallbacks` are refused before
-  sending. If the process stops, its batches still finish and are paid for, and a rerun
-  submits them again.
+  sending. If the process stops, its batches still finish and are paid for. A rerun
+  within 30 days collects their replies instead of paying again: each call keeps a
+  gitignored `.pending.lock` record in the cache folder while its batch runs.
 - **Parse and validate the reply every time.** llmemo stores the raw reply. A reply that
   arrived but is invalid is cached like any other (E5).
 
@@ -622,7 +622,8 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-12-18 | `OpenRouterBatch` (#16, A11) is a subclass of `OpenRouter` that takes its requests unchanged, so a batched call and a normal call share a key and an entry. Being batched shows only as `meta.batchId` (also in ledger `call` rows, and `Reply.batch_id`), optional members that need no format version | The question asked is the same, so it's how the call was served, like `servedBy`. A `"mode": "batch"` request member would split the cache for no change in the reply |
 | 2026-12-18 | Each batched call is a batch of one request. No bundling for now | The Batch API's price is per token whatever the batch size. A batch of one keeps the cost exact (the batch's `usage.cost`) and the spending limit unchanged. Add bundling if OpenRouter's unpublished rate limits prove too low |
 | 2026-12-18 | Requests the Batch API refuses (`stream`, `data:` URLs, `input_audio`, web search, `provider` beyond `only`/`allow_fallbacks`, any `provider` for embeddings) raise `ValueError` before submitting. A body's `provider` moves to the batch's top level. `429` at submit waits `retry_s` and submits again; network errors, timeouts, `429`, and `5xx` while polling count as still running | Fail at once, not after a paid batch fails. A `provider` in a batch request's body doesn't route it. Once submitted, giving up would mean paying again on the rerun |
-| 2026-12-18 | Resuming a batch after the process stops comes in a separate commit on the same branch, as pending records in the cache folder | It changes the spec's directory layout (§7) and lets the backend reach the store, so it's reviewed on its own |
+| 2026-12-18 | A batched call that outlives its process resumes from a **pending record**, `<prefix>/<key hash>.pending.lock` (spec §7.4, backends.md §3.5), written by the holder of the entry's lock after submitting and removed when the call ends with a reply or a `BackendError`. Records older than 30 days, unreadable ones, and batches that answer 404/410 are submitted again. No `layoutFormat` change | A rerun would otherwise pay twice. The `.lock` suffix means every existing cache's `.gitignore` already ignores it, without rewriting `.gitignore` or the write vectors. Readers that don't know it never look at it |
+| 2026-12-18 | The Cache hands the backend its pending record through a private context variable (`current_pending()`), set while the backend runs. `call`, `acall`, and the backend signature don't change. `Store` gains `read_pending`, `write_pending`, and `remove_pending` | The issue expected the interface might have to grow; a context variable follows `asyncio` tasks and `asyncio.to_thread`, and every `Store` is llmemo's own (2026-11-30). A caller-written backend can't use it yet; make it public if one needs to |
 
 ## Open questions
 
@@ -636,14 +637,11 @@ future `llmemo usage` command becomes `llmemo limits`, and it can delete the acc
 it saved before #13 with `Cache.remove()`. Entries it records with `HashOnly` can't be read
 by llmemo 0.4 or earlier.
 
-**In progress on branch `openrouter-batch` (#16):** `OpenRouterBatch` is written (spec
-backends.md §3, A11). The next commit there is **resuming after the process stops**: a
-gitignored pending record per entry in the cache folder (spec §7), holding the batch ID,
-the row's `custom_id`, and when it was submitted. The process holding the entry's lock
-writes it after submitting and removes it when the entry is written. On a miss, the backend
-polls a pending record's batch instead of submitting again, until results expire after 30
-days. It needs the backend to reach the store, or a hook on `Cache`. Then release it (likely
-0.6.0).
+`OpenRouterBatch` (#16, A11, with resuming) isn't released yet. Once its pull request is
+merged, release it as 0.6.0. Watch for 429s at submit in its first real runs (logged as
+warnings), since OpenRouter doesn't publish its batch rate limits. If they're low, bundle calls into
+larger batches (`max_batch`, `linger_s`), which also needs the spending limit to check a
+batch's worst-case cost before submitting.
 
 Then the maintenance tools, roughly in this order:
 

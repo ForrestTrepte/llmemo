@@ -24,6 +24,7 @@ from llmemo import (
     BackendError,
     Cache,
     ClaudeCli,
+    FileStore,
     HashOnly,
     InsufficientCredit,
     Ledger,
@@ -680,9 +681,9 @@ CHAT_BODY = {
 }
 
 
-def batch(status: str, **extra: Any) -> dict[str, Any]:
+def batch(status: str, batch_id: str = "batch_1", **extra: Any) -> dict[str, Any]:
     """A batch object as GET /batches/{id} returns it, with error null as OpenRouter sends."""
-    return {"id": "batch_1", "object": "batch", "status": status, "error": None, **extra}
+    return {"id": batch_id, "object": "batch", "status": status, "error": None, **extra}
 
 
 def completed(
@@ -908,3 +909,114 @@ def test_batch_hash_only_data_url_rejected(batch_server: BatchServer) -> None:
 def test_batch_options_checked() -> None:
     with pytest.raises(ValueError):
         OpenRouterBatch(poll_s=0)
+
+
+class Stop(Exception):
+    """Stands for the process stopping while a batch runs."""
+
+
+class StopsWhilePolling(OpenRouterBatch):
+    def _poll(self, call: Any) -> Any:
+        raise Stop
+
+
+def pending_files(root: Path) -> list[Path]:
+    return sorted(root.glob("*/*.pending.lock"))
+
+
+def stop_mid_batch(batch_server: BatchServer, root: Path) -> None:
+    """Submit a batch through a FileStore cache, then stop before it finishes."""
+    with pytest.raises(Stop):
+        Cache(root, mode="record").call(
+            chat(), StopsWhilePolling(base_url=batch_server.url, poll_s=0.01, retry_s=0.01)
+        )
+    (record,) = pending_files(root)
+    data = json.loads(record.read_text())
+    assert data["backend"] == "openrouter-batch" and data["batchId"] == "batch_1"
+    assert data["customId"] == batch_server.custom_id()
+    assert not list(root.glob("*/*[0-9a-f].lock"))  # the entry's lock was released
+
+
+def test_batch_resumes_after_stop(batch_server: BatchServer, tmp_path: Path) -> None:
+    """#16: a rerun polls the batch a stopped process submitted, instead of paying again."""
+    answer_batch(batch_server, (200, completed()))
+    stop_mid_batch(batch_server, tmp_path)
+    cache = Cache(tmp_path, mode="record")
+    assert cache.verify() == []  # a pending record isn't a problem
+    assert FileStore(tmp_path).cleanup(older_than_s=0) == 0  # nor something to clean up
+    result = cache.call(chat(), batch_server.backend())
+    assert result.meta["batchId"] == "batch_1" and result.reply == CHAT_BODY
+    assert [s[0] for s in batch_server.seen].count("POST") == 1
+    assert pending_files(tmp_path) == []
+
+
+def test_batch_resume_async(batch_server: BatchServer, tmp_path: Path) -> None:
+    answer_batch(batch_server, (200, completed()))
+    stop_mid_batch(batch_server, tmp_path)
+    cache = Cache(tmp_path, mode="record")
+    result = asyncio.run(cache.acall(chat(), batch_server.backend().acall))
+    assert result.meta["batchId"] == "batch_1"
+    assert [s[0] for s in batch_server.seen].count("POST") == 1
+    assert pending_files(tmp_path) == []
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_batch_resume_gone(batch_server: BatchServer, tmp_path: Path, status: int) -> None:
+    """A resumed batch that's gone (e.g. results expired) is submitted again."""
+    answer_batch(batch_server, (status, {"error": {"message": "gone"}}))
+    stop_mid_batch(batch_server, tmp_path)
+    batch_server.answers[("POST", "/batches")] = [(202, batch("validating", "batch_2"))]
+    batch_server.answers[("GET", "/batches/batch_2")] = [(200, completed())]
+    result = Cache(tmp_path, mode="record").call(chat(), batch_server.backend())
+    assert result.meta["batchId"] == "batch_2"
+    assert pending_files(tmp_path) == []
+
+
+def test_batch_resume_too_old(batch_server: BatchServer, tmp_path: Path) -> None:
+    """After 30 days OpenRouter no longer has the results, so the call is submitted again."""
+    answer_batch(batch_server, (200, completed()))
+    stop_mid_batch(batch_server, tmp_path)
+    (record,) = pending_files(tmp_path)
+    data = json.loads(record.read_text())
+    record.write_text(json.dumps({**data, "submittedAt": "2026-01-01T00:00:00.000Z"}))
+    batch_server.answers[("POST", "/batches")] = [(202, batch("validating", "batch_2"))]
+    batch_server.answers[("GET", "/batches/batch_2")] = [(200, completed())]
+    result = Cache(tmp_path, mode="record").call(chat(), batch_server.backend())
+    assert result.meta["batchId"] == "batch_2"
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        b"not json",
+        b"[]",
+        b'{"backend": "other"}',
+        b'{"backend": "openrouter-batch", "batchId": "batch_1", "customId": "c",'
+        b' "submittedAt": "2026-12-18T00:00:00"}',
+    ],
+)
+def test_batch_unusable_record_ignored(
+    batch_server: BatchServer, tmp_path: Path, record: bytes
+) -> None:
+    answer_batch(batch_server, (200, completed()))
+    stop_mid_batch(batch_server, tmp_path)
+    pending_files(tmp_path)[0].write_bytes(record)
+    batch_server.answers[("POST", "/batches")] = [(202, batch("validating", "batch_2"))]
+    batch_server.answers[("GET", "/batches/batch_2")] = [(200, completed())]
+    result = Cache(tmp_path, mode="record").call(chat(), batch_server.backend())
+    assert result.meta["batchId"] == "batch_2"
+    assert pending_files(tmp_path) == []
+
+
+def test_batch_record_removed_after_failure(batch_server: BatchServer, tmp_path: Path) -> None:
+    """A batch that ended in an error is done, so a rerun submits the call again."""
+    answer_batch(batch_server, (200, batch("expired")))
+    with pytest.raises(BackendError):
+        Cache(tmp_path, mode="record").call(chat(), batch_server.backend())
+    assert pending_files(tmp_path) == []
+
+
+def test_batch_without_cache_writes_no_record(batch_server: BatchServer) -> None:
+    """Called directly, there's no cache to keep a record in."""
+    answer_batch(batch_server, (200, completed()))
+    assert batch_server.backend()(chat()).batch_id == "batch_1"

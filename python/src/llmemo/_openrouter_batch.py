@@ -11,9 +11,10 @@ import asyncio
 import secrets
 import time
 import urllib.parse
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from ._cache import Reply
+from ._cache import Reply, _now, _Pending, current_pending
 from ._errors import BackendError
 from ._openrouter import DEFAULT_BASE_URL, OpenRouter, _check
 from ._store import log
@@ -23,6 +24,9 @@ from ._stored import without_hash_only
 BATCH_ENDPOINTS = {"chat/completions": "/v1/chat/completions", "embeddings": "/v1/embeddings"}
 FINAL_STATUSES = frozenset({"completed", "failed", "expired", "cancelled"})
 PROVIDER_MEMBERS = frozenset({"only", "allow_fallbacks"})
+PENDING_BACKEND = "openrouter-batch"
+RESULTS_KEPT = timedelta(days=30)  # OpenRouter keeps a batch's results this long
+_GONE: dict[str, Any] = {}  # _poll's answer when a resumed batch no longer exists
 
 
 def _has_inline_data(value: object) -> bool:
@@ -84,15 +88,42 @@ def _submit_body(request: dict[str, Any], custom_id: str) -> dict[str, Any]:
 
 
 class _Call:
-    """One call's progress: its batch, and the ID of its row in it."""
+    """One call's progress: its batch, and whether it was resumed from a pending record."""
 
-    def __init__(self, request: dict[str, Any]) -> None:
+    def __init__(self, request: dict[str, Any], pending: _Pending | None) -> None:
         self.request = request
+        self.pending = pending
         self.batch_id: str | None = None
         self.custom_id = ""
+        self.resumed = False
 
     def submit_body(self) -> dict[str, Any]:
         return _submit_body(self.request, self.custom_id)
+
+
+def _resumable(record: dict[str, Any]) -> tuple[str, str] | None:
+    """The batch ID and custom ID of a pending record (spec §3.5) that can still be
+    polled, or None."""
+    batch_id, custom_id = record.get("batchId"), record.get("customId")
+    submitted = record.get("submittedAt")
+    if (
+        record.get("backend") != PENDING_BACKEND
+        or not isinstance(batch_id, str)
+        or not isinstance(custom_id, str)
+        or not isinstance(submitted, str)
+    ):
+        return None
+    try:
+        when = datetime.fromisoformat(submitted)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        return None  # timestamps are UTC with Z (X3)
+    age = datetime.now(UTC) - when
+    if age > RESULTS_KEPT:
+        log.info("llmemo: OpenRouter batch %s is too old to resume", batch_id)
+        return None
+    return batch_id, custom_id
 
 
 def _number(value: object) -> float | None:
@@ -117,8 +148,10 @@ class OpenRouterBatch(OpenRouter):
     When OpenRouter refuses a submission for its rate limits (HTTP 429), the call waits
     `retry_s` and submits again, as often as it takes.
 
-    A stopped process doesn't stop its batches: they finish and are paid for, and a rerun
-    submits the calls again.
+    A stopped process doesn't stop its batches, which finish and are paid for. Through a
+    `Cache`, each call leaves a pending record in the cache folder (gitignored) while its
+    batch runs, so a rerun picks up the same batch instead of paying for another. That
+    works while OpenRouter keeps the results, 30 days.
 
     Requests the Batch API won't take raise `ValueError` before anything is sent: `stream`,
     base64 images, files, or audio, provider routing other than `only` and
@@ -153,21 +186,25 @@ class OpenRouterBatch(OpenRouter):
 
     def __call__(self, request: Any) -> Reply:
         call = self._start(request)
-        while not self._submit(call):
-            time.sleep(self._retry_s)
-        while (batch := self._poll(call)) is None:
-            time.sleep(self._poll_s)
-        return self._reply(call, batch)
+        while True:
+            while call.batch_id is None and not self._submit(call):
+                time.sleep(self._retry_s)
+            while (batch := self._poll(call)) is None:
+                time.sleep(self._poll_s)
+            if batch is not _GONE:
+                return self._reply(call, batch)
 
     async def acall(self, request: Any) -> Reply:
         """The async form, for `Cache.acall`. Each HTTP request runs in a worker thread,
         and the waits between them don't hold one."""
         call = self._start(request)
-        while not await asyncio.to_thread(self._submit, call):
-            await asyncio.sleep(self._retry_s)
-        while (batch := await asyncio.to_thread(self._poll, call)) is None:
-            await asyncio.sleep(self._poll_s)
-        return await asyncio.to_thread(self._reply, call, batch)
+        while True:
+            while call.batch_id is None and not await asyncio.to_thread(self._submit, call):
+                await asyncio.sleep(self._retry_s)
+            while (batch := await asyncio.to_thread(self._poll, call)) is None:
+                await asyncio.sleep(self._poll_s)
+            if batch is not _GONE:
+                return await asyncio.to_thread(self._reply, call, batch)
 
     # Steps ------------------------------------------------------------------------------
 
@@ -175,7 +212,14 @@ class OpenRouterBatch(OpenRouter):
         request = without_hash_only(request)  # called directly, not through a Cache (#14)
         _check(request)
         _check_batchable(request)
-        return _Call(request)
+        call = _Call(request, current_pending())
+        if call.pending is not None and (record := call.pending.read()) is not None:
+            resumed = _resumable(record)
+            if resumed is not None:
+                call.batch_id, call.custom_id = resumed
+                call.resumed = True
+                log.info("llmemo: resuming OpenRouter batch %s", call.batch_id)
+        return call
 
     def _submit(self, call: _Call) -> bool:
         """Submit the call's batch. False when OpenRouter's rate limits refused it (429)."""
@@ -196,17 +240,36 @@ class OpenRouterBatch(OpenRouter):
             raise BackendError("other", "OpenRouter's Batch API returned no batch ID")
         log.info("llmemo: submitted OpenRouter batch %s", batch_id)
         call.batch_id = batch_id
+        if call.pending is not None:
+            # spec §3.5: so a rerun after the process stops polls this batch.
+            call.pending.write(
+                {
+                    "backend": PENDING_BACKEND,
+                    "batchId": batch_id,
+                    "customId": call.custom_id,
+                    "submittedAt": _now(),
+                }
+            )
         return True
 
     def _poll(self, call: _Call) -> dict[str, Any] | None:
         """The batch once it has a final status, or None while it's running. Errors that
         may pass (network, timeout, 429, 5xx) count as still running, since the batch is
-        paid for and resubmitting would pay again."""
+        paid for and resubmitting would pay again. `_GONE` when a resumed batch is no
+        longer there, so the call is submitted again."""
         batch_id = call.batch_id
         assert batch_id is not None
         try:
             batch = self._send("GET", f"batches/{batch_id}", None, error_member=False)
         except BackendError as e:
+            if call.resumed and e.http_status in (404, 410):
+                log.warning(
+                    "llmemo: OpenRouter batch %s is gone (HTTP %s), so the call is submitted again",
+                    batch_id,
+                    e.http_status,
+                )
+                call.batch_id, call.resumed = None, False
+                return _GONE
             if e.kind in ("network", "timeout") or e.http_status in (429, 500, 502, 503, 504):
                 log.warning("llmemo: checking OpenRouter batch %s failed: %s", batch_id, e)
                 return None

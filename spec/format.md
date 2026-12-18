@@ -483,6 +483,7 @@ member. [tools/check_vectors.mjs](tools/check_vectors.mjs) has one.
     3fa…(64 hex).txt                       stored text
     3fa…(64 hex).f64                       stored vector
     3fa…(64 hex).lock                      lock (ignored by git)
+    3fa…(64 hex).pending.lock              pending record (ignored by git)
     3fa…(64 hex).9c1e5b7a20d4f386.tmp      temporary file (ignored by git)
 ```
 
@@ -580,7 +581,29 @@ and coroutines wait on each other without touching the file system.
   file and tries to create the lock again. Both durations should be configurable, and
   the stale limit must be several times the refresh interval.
 - **Cleanup:** temporary files older than one hour may be deleted by any process. Verify
-  (T5) reports locks and temporary files it finds.
+  (T5) reports locks and temporary files it finds. Pending records (§7.4) aren't locks,
+  even though their names end in `.lock`: cleanup leaves them, and verify doesn't report
+  them.
+
+### 7.4 Pending records
+
+Some backends send a call that keeps running after the process that sent it stops, and is
+paid for either way, e.g. a batch (backends.md §3). A **pending record** lets a later
+process collect that call's reply instead of paying for it again.
+
+- It's the file `<prefix>/<key hash>.pending.lock`: a JSON object (§6.1) whose members
+  the backend defines (backends.md §3.5). The name ends in `.lock` so that the
+  `.gitignore` of every existing cache (§7.1) already keeps it out of git.
+- Only the process holding the entry's lock (§7.3) reads, writes, or removes it. It's
+  written by writing a temporary file and renaming it over the record, so a reader never
+  sees half of one. Replacing is allowed, unlike for entries.
+- The backend reads the record when it starts recording a miss, and writes it once the
+  call has been sent.
+- The writer removes the record once the call ends, with a reply (whether or not it's
+  recorded) or with a failure from the backend (§5.3). It's kept when the call is
+  interrupted any other way, e.g. the process stops.
+- A record that can't be read, or whose content the backend doesn't accept, is ignored, and
+  removed once the call ends.
 
 ## 8. Reading an entry
 
