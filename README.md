@@ -2,14 +2,15 @@
 
 A record-and-replay cache for LLM calls, stored as plain files that are committed to git.
 
-**Status (2026-12-16): version 0.5.0 of the Python package is released** to the
+**Status (2026-12-18): version 0.6.0 of the Python package is released** to the
 [format spec](spec/README.md): keys and hashing, the stored form, file and memory stores,
 `call()`/`acall()`, record and replay modes, refresh, failures, stats, hooks, locking, the
 spending limit and spending ledger, random entry IDs (K11), listing, finding, and verifying
 entries, removing chosen entries (T10), hash-only request values (K12), subscription usage
 readings (M8) and the rates computed from them (`llmemo limits`), and the built-in Claude
 CLI and OpenRouter backends (A10), which stop cleanly at a usage limit or when the account
-can't pay. Not yet released: `OpenRouterBatch`, OpenRouter's half-price Batch API (A11). It passes every shared test vector. Pruning (T3), the cost report (T4), and
+can't pay, and OpenRouter's half-price Batch API (`OpenRouterBatch`, A11), which resumes
+after a stop. It passes every shared test vector. Pruning (T3), the cost report (T4), and
 verify's secret scan (T5) aren't written yet. This README holds the project's goals and requirements. The first implementation will be a Python package, and its first
 user is [ConceptExpansion](https://github.com/ForrestTrepte/ConceptExpansion). A TypeScript
 package that reads and writes the same cache format may follow, in this same repository.
@@ -19,7 +20,7 @@ package that reads and writes the same cache format may follow, in this same rep
 Install the Python package from this repository. There's no PyPI release.
 
 ```
-uv add "llmemo @ git+https://github.com/ForrestTrepte/llmemo@v0.5.0#subdirectory=python"
+uv add "llmemo @ git+https://github.com/ForrestTrepte/llmemo@v0.6.0#subdirectory=python"
 ```
 
 Your `uv.lock` pins the exact commit. Change the tag in that command to upgrade. The package's
@@ -624,6 +625,7 @@ Newest at the bottom. Include the date and a one-line reason.
 | 2026-12-18 | Requests the Batch API refuses (`stream`, `data:` URLs, `input_audio`, web search, `provider` beyond `only`/`allow_fallbacks`, any `provider` for embeddings) raise `ValueError` before submitting. A body's `provider` moves to the batch's top level. `429` at submit waits `retry_s` and submits again; network errors, timeouts, `429`, and `5xx` while polling count as still running | Fail at once, not after a paid batch fails. A `provider` in a batch request's body doesn't route it. Once submitted, giving up would mean paying again on the rerun |
 | 2026-12-18 | A batched call that outlives its process resumes from a **pending record**, `<prefix>/<key hash>.pending.lock` (spec §7.4, backends.md §3.5), written by the holder of the entry's lock after submitting and removed when the call ends with a reply or a `BackendError`. Records older than 30 days, unreadable ones, and batches that answer 404/410 are submitted again. No `layoutFormat` change | A rerun would otherwise pay twice. The `.lock` suffix means every existing cache's `.gitignore` already ignores it, without rewriting `.gitignore` or the write vectors. Readers that don't know it never look at it |
 | 2026-12-18 | The Cache hands the backend its pending record through a private context variable (`current_pending()`), set while the backend runs. `call`, `acall`, and the backend signature don't change. `Store` gains `read_pending`, `write_pending`, and `remove_pending` | The issue expected the interface might have to grow; a context variable follows `asyncio` tasks and `asyncio.to_thread`, and every `Store` is llmemo's own (2026-11-30). A caller-written backend can't use it yet; make it public if one needs to |
+| 2026-12-18 | Version 0.6.0, tagged `v0.6.0` | It adds `OpenRouterBatch` with resuming, `meta.batchId`, and pending records in the cache folder |
 
 ## Open questions
 
@@ -631,17 +633,17 @@ None right now.
 
 ## Next steps
 
-0.5.0 adds `InsufficientCredit` (#13), `Cache.remove()` (T10), and `HashOnly` (#14, K12,
-`entryFormat` 3). ConceptExpansion runs on 0.3.0. When it upgrades: its docs' mention of a
-future `llmemo usage` command becomes `llmemo limits`, and it can delete the account errors
-it saved before #13 with `Cache.remove()`. Entries it records with `HashOnly` can't be read
-by llmemo 0.4 or earlier.
+0.6.0 adds `OpenRouterBatch` (#16, A11), which resumes after a stop. 0.5.0 added
+`InsufficientCredit` (#13), `Cache.remove()` (T10), and `HashOnly` (#14, K12, `entryFormat`
+3). ConceptExpansion runs on 0.3.0. When it upgrades: its docs' mention of a future `llmemo
+usage` command becomes `llmemo limits`, and it can delete the account errors it saved
+before #13 with `Cache.remove()`. Entries it records with `HashOnly` can't be read by
+llmemo 0.4 or earlier.
 
-`OpenRouterBatch` (#16, A11, with resuming) isn't released yet. Once its pull request is
-merged, release it as 0.6.0. Watch for 429s at submit in its first real runs (logged as
-warnings), since OpenRouter doesn't publish its batch rate limits. If they're low, bundle calls into
-larger batches (`max_batch`, `linger_s`), which also needs the spending limit to check a
-batch's worst-case cost before submitting.
+In `OpenRouterBatch`'s first real runs, watch for 429s at submit (logged as warnings), since
+OpenRouter doesn't publish its batch rate limits. If they're low, bundle calls into larger
+batches (`max_batch`, `linger_s`), which also needs the spending limit to check a batch's
+worst-case cost before submitting.
 
 Then the maintenance tools, roughly in this order:
 
